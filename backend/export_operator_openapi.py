@@ -4,6 +4,27 @@ from pathlib import Path
 from typing import Any
 
 from operator_api import Aw26HardHide, Aw26ProductPatch, Rename
+from operator_affiliates import (AffiliateCreate, AffiliatePatch,
+                                 CommissionMutation, CommissionSync,
+                                 WithdrawalCreate, WithdrawalMutation)
+from operator_auth import LoginBody
+from operator_orders import AdminOrderCreate, AdminOrderEmail
+
+
+def embedded_model_schema(model, name):
+    """Keep Pydantic's local $defs references valid after component embedding."""
+    schema = model.model_json_schema()
+
+    def rewrite(value):
+        if isinstance(value, dict):
+            return {key: (item.replace("#/$defs/", f"#/components/schemas/{name}/$defs/")
+                          if key == "$ref" and isinstance(item, str) else rewrite(item))
+                    for key, item in value.items()}
+        if isinstance(value, list):
+            return [rewrite(item) for item in value]
+        return value
+
+    return rewrite(schema)
 
 
 def contract():
@@ -42,6 +63,42 @@ def contract():
     }
     schemas = {
         "Product": product, "Error": error, "Rename": Rename.model_json_schema(),
+        "Login": embedded_model_schema(LoginBody, "Login"),
+        "AdminOrderCreate": embedded_model_schema(AdminOrderCreate, "AdminOrderCreate"),
+        "AdminOrderEmail": embedded_model_schema(AdminOrderEmail, "AdminOrderEmail"),
+        "AffiliateCreate": embedded_model_schema(AffiliateCreate, "AffiliateCreate"),
+        "AffiliatePatch": embedded_model_schema(AffiliatePatch, "AffiliatePatch"),
+        "CommissionSync": embedded_model_schema(CommissionSync, "CommissionSync"),
+        "CommissionMutation": embedded_model_schema(CommissionMutation, "CommissionMutation"),
+        "WithdrawalCreate": embedded_model_schema(WithdrawalCreate, "WithdrawalCreate"),
+        "WithdrawalMutation": embedded_model_schema(
+            WithdrawalMutation, "WithdrawalMutation"),
+        "AuthSession": {"type": "object", "required": [
+            "authenticated", "email", "csrf_token", "expires_at"], "properties": {
+                "authenticated": {"type": "boolean"}, "email": {"type": "string"},
+                "csrf_token": {"type": "string"},
+                "expires_at": {"type": "string", "format": "date-time"}}},
+        "AdminOrderResult": {"type": "object", "required": [
+            "operation_id", "order_id", "status", "verified"], "properties": {
+                "operation_id": {"type": "string", "format": "uuid"},
+                "order_id": {"type": "integer"}, "status": {"type": "string"},
+                "currency": {"type": "string"}, "total": {"type": "string"},
+                "verified": {"type": "boolean"}, "replayed": {"type": "boolean"}}},
+        "AdminEmailResult": {"type": "object", "required": [
+            "operation_id", "order_id", "template", "sent", "verified"],
+                             "properties": {
+                                 "operation_id": {"type": "string", "format": "uuid"},
+                                 "order_id": {"type": "integer"},
+                                 "template": {"type": "string"},
+                                 "sent": {"type": "boolean"},
+                                 "verified": {"type": "boolean"},
+                                 "replayed": {"type": "boolean"}}},
+        "WooEmailTemplates": {"type": "object", "required": ["templates"],
+                              "properties": {"templates": {"type": "array", "items": {
+                                  "type": "object", "required": ["id", "enabled", "class"],
+                                  "properties": {"id": {"type": "string"},
+                                                 "enabled": {"type": "boolean"},
+                                                 "class": {"type": "string"}}}}}},
         "Aw26ProductPatch": Aw26ProductPatch.model_json_schema(),
         "Aw26HardHide": Aw26HardHide.model_json_schema(),
         "Aw26Product": {"type": "object", "required": [
@@ -76,11 +133,15 @@ def contract():
         "Aw26Categories": {"type": "object", "required": ["categories"], "properties": {
             "categories": {"type": "array", "items": {
                 "$ref": "#/components/schemas/Aw26Category"}}}},
-        "Status": {"type": "object", "required": ["status", "audit", "woocommerce", "environment",
-                                                       "woo_target", "wordpress_target", "paypal_environment",
-                                                       "printful_context", "writes_enabled"],
+        "Status": {"type": "object", "required": [
+            "status", "audit", "woocommerce", "environment", "woo_target",
+            "wordpress_target", "paypal_environment", "printful_context", "writes_enabled",
+            "order_create_enabled", "email_send_enabled", "affiliate_writes_enabled"],
                    "properties": {"status": {"type": "string"}, "audit": {"type": "string"},
                                   "woocommerce": {"type": "string"}, "writes_enabled": {"type": "boolean"},
+                                  "order_create_enabled": {"type": "boolean"},
+                                  "email_send_enabled": {"type": "boolean"},
+                                  "affiliate_writes_enabled": {"type": "boolean"},
                                   "environment": {"type": "string", "enum": ["production", "staging"]},
                                   "woo_target": {"type": ["string", "null"]},
                                   "wordpress_target": {"type": ["string", "null"]},
@@ -131,13 +192,82 @@ def contract():
         "PatchResult": patch_result,
         "Audit": {"type": "object", "properties": {
             "operations": {"type": "array", "items": audit_record},
+            "events": {"type": "array", "items": {"type": "object"}},
+            "page": {"type": "integer"}, "per_page": {"type": "integer"}}},
+        "Affiliate": {"type": "object", "required": [
+            "affiliate_id", "display_name", "status", "coupon_code", "commission_rate",
+            "created_at", "updated_at"], "properties": {
+                "affiliate_id": {"type": "string", "format": "uuid"},
+                "display_name": {"type": "string"}, "status": {"type": "string"},
+                "coupon_code": {"type": "string"}, "commission_rate": {"type": "string"},
+                "pending": {"type": "string"}, "available": {"type": "string"},
+                "reserved": {"type": "string"}, "paid": {"type": "string"},
+                "total_commissions": {"type": "integer"},
+                "total_orders_attributed": {"type": "integer"},
+                "created_at": {"type": "string", "format": "date-time"},
+                "updated_at": {"type": "string", "format": "date-time"}}},
+        "AffiliateList": {"type": "object", "properties": {
+            "items": {"type": "array", "items": {"$ref": "#/components/schemas/Affiliate"}},
+            "page": {"type": "integer"}, "per_page": {"type": "integer"}}},
+        "AffiliateMutationResult": {"type": "object", "properties": {
+            "operation_id": {"type": "string", "format": "uuid"},
+            "verified": {"type": "boolean"}, "replayed": {"type": "boolean"},
+            "affiliate": {"$ref": "#/components/schemas/Affiliate"}}},
+        "Commission": {"type": "object", "properties": {
+            "commission_id": {"type": "string", "format": "uuid"},
+            "affiliate_id": {"type": "string", "format": "uuid"},
+            "order_id": {"type": "integer"}, "order_line_id": {"type": "integer"},
+            "product_id": {"type": "integer"}, "product_name": {"type": ["string", "null"]},
+            "eligible_net_amount": {"type": "string"},
+            "refunded_eligible_net_amount": {"type": "string"},
+            "commission_rate_snapshot": {"type": "string"},
+            "commission_amount": {"type": "string"}, "status": {"type": "string"}}},
+        "CommissionList": {"type": "object", "properties": {
+            "items": {"type": "array", "items": {"$ref": "#/components/schemas/Commission"}},
+            "page": {"type": "integer"}, "per_page": {"type": "integer"}}},
+        "CommissionMutationResult": {"type": "object", "properties": {
+            "operation_id": {"type": "string", "format": "uuid"},
+            "verified": {"type": "boolean"}, "replayed": {"type": "boolean"},
+            "commission": {"$ref": "#/components/schemas/Commission"},
+            "commissions": {"type": "array", "items": {
+                "$ref": "#/components/schemas/Commission"}}}},
+        "AffiliateSummary": {"type": "object", "properties": {
+            "affiliate_id": {"type": "string", "format": "uuid"},
+            "currency": {"type": "string"}, "pending": {"type": "string"},
+            "available": {"type": "string"}, "reserved": {"type": "string"},
+            "paid": {"type": "string"}, "reversed": {"type": "string"},
+            "total_commissions": {"type": "integer"},
+            "total_orders_attributed": {"type": "integer"}}},
+        "Withdrawal": {"type": "object", "properties": {
+            "withdrawal_id": {"type": "string", "format": "uuid"},
+            "affiliate_id": {"type": "string", "format": "uuid"},
+            "amount": {"type": "string"}, "status": {"type": "string", "enum": [
+                "requested", "approved", "paid", "cancelled"]},
+            "requested_at": {"type": "string", "format": "date-time"},
+            "approved_at": {"type": ["string", "null"], "format": "date-time"},
+            "paid_at": {"type": ["string", "null"], "format": "date-time"},
+            "approved_by": {"type": ["string", "null"]},
+            "approval_reason": {"type": ["string", "null"]},
+            "paid_by": {"type": ["string", "null"]},
+            "payment_reason": {"type": ["string", "null"]},
+            "payment_reference": {"type": ["string", "null"]}}},
+        "WithdrawalList": {"type": "object", "properties": {
+            "items": {"type": "array", "items": {"$ref": "#/components/schemas/Withdrawal"}},
+            "page": {"type": "integer"}, "per_page": {"type": "integer"}}},
+        "WithdrawalMutationResult": {"type": "object", "properties": {
+            "operation_id": {"type": "string", "format": "uuid"},
+            "verified": {"type": "boolean"}, "replayed": {"type": "boolean"},
+            "withdrawal": {"$ref": "#/components/schemas/Withdrawal"}}},
+        "AffiliateAudit": {"type": "object", "properties": {
+            "items": {"type": "array", "items": {"type": "object"}},
             "page": {"type": "integer"}, "per_page": {"type": "integer"}}},
         "PrintfulStatus": {"type": "object", "required": [
             "ok", "productTemplatesRead", "syncProductsRead"], "properties": {
                 "ok": {"type": "boolean"}, "productTemplatesRead": {"type": "boolean"},
                 "syncProductsRead": {"type": "boolean"},
                 "errors": {"type": "object", "additionalProperties": {"type": "string"}}}},
-        "PrintfulScopes": {"type": "object", "required": ["scopes", "orders_read"],
+        "PrintfulScopes": {
+            "type": "object", "required": ["scopes", "orders_read"],
             "properties": {
                 "scopes": {"type": "array", "items": {"type": "string"}},
                 "orders_read": {"type": "boolean"}}},
@@ -297,6 +427,8 @@ def contract():
         for name, maximum, default in [("page", 100000, 1), ("per_page", 100, 20)]]
     identifier = [{"name": "id", "in": "path", "required": True,
                    "schema": {"type": "integer", "minimum": 1, "maximum": 2147483647}}]
+    affiliate_identifier = [{"name": "id", "in": "path", "required": True,
+                             "schema": {"type": "string", "format": "uuid"}}]
     printful_pagination = [{"name": name, "in": "query", "schema": {
         "type": "integer", "minimum": minimum, "maximum": maximum, "default": default}}
         for name, minimum, maximum, default in [
@@ -310,12 +442,25 @@ def contract():
         {"name": "limit", "in": "query", "schema": {
             "type": "integer", "minimum": 1, "maximum": 100, "default": 20}},
     ]
-    printful_order_filters = [*printful_pagination,
+    printful_order_filters = [
+        *printful_pagination,
         {"name": "status", "in": "query", "schema": {"type": "string"}},
         {"name": "external_id", "in": "query", "schema": {"type": "string"}},
     ]
     printful_order_identifier = [{"name": "id", "in": "path", "required": True,
                                   "schema": {"type": "string", "pattern": "^@?[A-Za-z0-9_-]+$"}}]
+    affiliate_filters = [
+        *pagination,
+        {"name": "status", "in": "query", "schema": {
+            "type": "string", "enum": ["pending", "active", "suspended", "closed"]}},
+        {"name": "coupon_code", "in": "query", "schema": {"type": "string"}},
+        {"name": "search", "in": "query", "schema": {"type": "string", "maxLength": 100}},
+    ]
+    commission_filters = [
+        *affiliate_identifier, *pagination,
+        {"name": "status", "in": "query", "schema": {
+            "type": "string", "enum": ["pending", "available", "reversed", "reserved", "paid"]}},
+    ]
     paths: dict[str, dict[str, dict[str, Any]]] = {}
     for suffix, method, operation_id, response, parameters in [
         ("/status", "get", "getStatus", "Status", []),
@@ -324,7 +469,10 @@ def contract():
         ("/products/{id}", "patch", "updateProduct", "PatchResult", identifier),
         ("/preorder/status", "get", "getPreorderStatus", "PreorderStatus", []),
         ("/orders", "get", "getOrders", "Orders", order_filters),
+        ("/orders", "post", "createAdminOrder", "AdminOrderResult", []),
         ("/orders/{id}", "get", "getOrder", "Order", identifier),
+        ("/orders/{id}/email", "post", "sendAdminOrderEmail", "AdminEmailResult", identifier),
+        ("/email-templates", "get", "getWooEmailTemplates", "WooEmailTemplates", []),
         ("/aw26/products", "get", "getAw26Products", "Aw26Products", []),
         ("/aw26/products/{id}", "get", "getAw26Product", "Aw26Product", identifier),
         ("/aw26/products/{id}", "patch", "updateAw26Product", "Aw26PatchResult", identifier),
@@ -332,6 +480,32 @@ def contract():
         ("/aw26/categories", "get", "getAw26Categories", "Aw26Categories", []),
         ("/aw26/categories/bootstrap", "post", "bootstrapAw26Categories", "Aw26Categories", []),
         ("/audit", "get", "getAudit", "Audit", pagination),
+        ("/affiliates", "get", "getAffiliates", "AffiliateList", affiliate_filters),
+        ("/affiliates", "post", "createAffiliate", "AffiliateMutationResult", []),
+        ("/affiliates/{id}", "get", "getAffiliate", "Affiliate", affiliate_identifier),
+        ("/affiliates/{id}", "patch", "updateAffiliate", "AffiliateMutationResult", affiliate_identifier),
+        ("/affiliates/{id}/commissions", "get", "getAffiliateCommissions", "CommissionList",
+         commission_filters),
+        ("/affiliates/{id}/commissions/sync", "post", "syncAffiliateCommissions",
+         "CommissionMutationResult", affiliate_identifier),
+        ("/affiliates/{id}/summary", "get", "getAffiliateSummary", "AffiliateSummary",
+         affiliate_identifier),
+        ("/affiliates/{id}/withdrawals", "get", "getAffiliateWithdrawals", "WithdrawalList",
+         [*affiliate_identifier, *pagination]),
+        ("/affiliates/{id}/withdrawals", "post", "createAffiliateWithdrawal",
+         "WithdrawalMutationResult", affiliate_identifier),
+        ("/affiliates/{id}/audit", "get", "getAffiliateAudit", "AffiliateAudit",
+         [*affiliate_identifier, *pagination]),
+        ("/commissions/{id}/approve", "post", "approveCommission",
+         "CommissionMutationResult", affiliate_identifier),
+        ("/commissions/{id}/reverse", "post", "reverseCommission",
+         "CommissionMutationResult", affiliate_identifier),
+        ("/withdrawals/{id}/approve", "post", "approveWithdrawal",
+         "WithdrawalMutationResult", affiliate_identifier),
+        ("/withdrawals/{id}/paid", "post", "markWithdrawalPaid",
+         "WithdrawalMutationResult", affiliate_identifier),
+        ("/withdrawals/{id}/cancel", "post", "cancelWithdrawal",
+         "WithdrawalMutationResult", affiliate_identifier),
         ("/printful/status", "get", "getPrintfulStatus", "PrintfulStatus", []),
         ("/printful/scopes", "get", "getPrintfulScopes", "PrintfulScopes", []),
         ("/printful/templates", "get", "getPrintfulTemplates", "PrintfulTemplateList", printful_pagination),
@@ -373,6 +547,37 @@ def contract():
                 "External WordPress edits are not protected by an atomic compare-and-swap.")
             operation["requestBody"] = {"required": True, "content": {"application/json": {
                 "schema": {"$ref": "#/components/schemas/Rename"}}}}
+        if operation_id == "createAdminOrder":
+            operation["description"] = (
+                "Create a pending/on-hold Woo order. Woo validates products, variations, stock, "
+                "prices, tax and shipping. Prices, totals, payment data and set_paid are forbidden. "
+                "Requires a cookie session + CSRF or the server-to-server bearer credential, a "
+                "separate feature flag, generalized audit reservation and read-after-write.")
+            operation["requestBody"] = {"required": True, "content": {"application/json": {
+                "schema": {"$ref": "#/components/schemas/AdminOrderCreate"}}}}
+            operation["responses"]["201"] = operation["responses"].pop("200")
+        if operation_id == "sendAdminOrderEmail":
+            operation["description"] = (
+                "Send one allowlisted WooCommerce customer template. The recipient is always read "
+                "from the order; arbitrary recipients, subjects and HTML are forbidden.")
+            operation["requestBody"] = {"required": True, "content": {"application/json": {
+                "schema": {"$ref": "#/components/schemas/AdminOrderEmail"}}}}
+        affiliate_bodies = {
+            "createAffiliate": "AffiliateCreate", "updateAffiliate": "AffiliatePatch",
+            "syncAffiliateCommissions": "CommissionSync",
+            "createAffiliateWithdrawal": "WithdrawalCreate",
+            "approveCommission": "CommissionMutation", "reverseCommission": "CommissionMutation",
+            "approveWithdrawal": "WithdrawalMutation", "markWithdrawalPaid": "WithdrawalMutation",
+            "cancelWithdrawal": "CommissionMutation",
+        }
+        if operation_id in affiliate_bodies:
+            operation["description"] = (
+                "Authenticated affiliate V02 mutation. Disabled unless the dedicated affiliate "
+                "write flag is true; all mutations are audited and idempotent.")
+            operation["requestBody"] = {"required": True, "content": {"application/json": {
+                "schema": {"$ref": "#/components/schemas/" + affiliate_bodies[operation_id]}}}}
+            if operation_id in {"createAffiliate", "createAffiliateWithdrawal"}:
+                operation["responses"]["201"] = operation["responses"].pop("200")
         if operation_id == "updateAw26Product":
             operation["description"] = (
                 "Controlled AW26 update restricted to the server-side WooCommerce product allowlist. "
@@ -407,13 +612,37 @@ def contract():
             operation["requestBody"] = {"required": True, "content": {"application/json": {
                 "schema": {"$ref": "#/components/schemas/MockupRequest"}}}}
         paths.setdefault("/api/operator/v1" + suffix, {})[method] = operation
+    paths.update({
+        "/api/auth/login": {"post": {
+            "operationId": "operatorLogin", "security": [],
+            "requestBody": {"required": True, "content": {"application/json": {
+                "schema": {"$ref": "#/components/schemas/Login"}}}},
+            "responses": {"200": {"description": "Session created", "content": {
+                "application/json": {"schema": {"$ref": "#/components/schemas/AuthSession"}}}},
+                "401": {"description": "Generic login failure"},
+                "429": {"description": "Rate limited"}}}},
+        "/api/auth/logout": {"post": {
+            "operationId": "operatorLogout", "security": [{"OperatorSession": []}],
+            "parameters": [{"name": "X-CSRF-Token", "in": "header", "required": True,
+                            "schema": {"type": "string"}}],
+            "responses": {"200": {"description": "Session revoked"},
+                          "403": {"description": "CSRF or origin rejected"}}}},
+        "/api/auth/me": {"get": {
+            "operationId": "getOperatorSession", "security": [{"OperatorSession": []}],
+            "responses": {"200": {"description": "Current session", "content": {
+                "application/json": {"schema": {"$ref": "#/components/schemas/AuthSession"}}}},
+                "401": {"description": "Unauthorized"}}}},
+    })
     return {
         "openapi": "3.1.0", "info": {
             "title": "LOCK CITY Operator API", "version": "1.0.0",
             "description": "Digital Administrator contract. Supply Bearer credentials separately; never in this file."},
         "servers": [{"url": "https://lock-city-operator-api.onrender.com"}],
         "security": [{"OperatorBearer": []}], "paths": paths,
-        "components": {"securitySchemes": {"OperatorBearer": {"type": "http", "scheme": "bearer"}},
+        "components": {"securitySchemes": {
+                           "OperatorBearer": {"type": "http", "scheme": "bearer"},
+                           "OperatorSession": {"type": "apiKey", "in": "cookie",
+                                               "name": "__Host-lc_operator_session"}},
                        "schemas": schemas},
     }
 

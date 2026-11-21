@@ -18,7 +18,13 @@ from fastapi import APIRouter, Request
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, ValidationError
 from starlette.responses import JSONResponse
 
+from operator_audit import AuditEventError
+from operator_affiliates import (AffiliateCreate, AffiliatePatch,
+                                 CommissionMutation, CommissionSync,
+                                 WithdrawalCreate, WithdrawalMutation)
+from operator_auth import AuthError
 from operator_environment import runtime_status
+from operator_orders import AdminOrderCreate, AdminOrderEmail
 
 
 LOGGER = logging.getLogger(__name__)
@@ -507,6 +513,103 @@ class WooClient:
             "GET", f"orders/{order_id}/notes", params={"per_page": 100},
             not_found="ORDER_NOT_FOUND")
         return order_view(raw, notes)
+
+    async def read_product_for_order(self, product_id, variation_id=0):
+        raw, _ = await self.call(
+            "GET", f"products/{product_id}", params={"context": "edit"},
+            not_found="PRODUCT_NOT_FOUND")
+        if not isinstance(raw, dict):
+            raise OperatorError(502, "INVALID_UPSTREAM_RESPONSE")
+        if variation_id:
+            variation, _ = await self.call(
+                "GET", f"products/{product_id}/variations/{variation_id}",
+                params={"context": "edit"}, not_found="VARIATION_NOT_FOUND")
+            if not isinstance(variation, dict):
+                raise OperatorError(502, "INVALID_UPSTREAM_RESPONSE")
+            variation = dict(variation)
+            variation["parent_id"] = product_id
+            raw = dict(raw)
+            raw["selected_variation"] = variation
+        return raw
+
+    async def create_operator_order(self, payload):
+        result, _ = await self.call(
+            "POST", "lock-city/operator/orders", payload=payload,
+            not_found="OPERATOR_BRIDGE_NOT_AVAILABLE")
+        return result
+
+    async def send_operator_order_email(self, order_id, payload):
+        result, _ = await self.call(
+            "POST", f"lock-city/operator/orders/{order_id}/email", payload=payload,
+            not_found="OPERATOR_BRIDGE_NOT_AVAILABLE")
+        return result
+
+    async def operator_email_templates(self):
+        result, _ = await self.call(
+            "GET", "lock-city/operator/email-templates",
+            not_found="OPERATOR_BRIDGE_NOT_AVAILABLE")
+        if not isinstance(result, dict) or not isinstance(result.get("templates"), list):
+            raise OperatorError(502, "INVALID_UPSTREAM_RESPONSE")
+        return result
+
+    async def coupon_by_code(self, code):
+        result, _ = await self.call(
+            "GET", "coupons", params={"code": code, "context": "edit", "per_page": 2},
+            not_found="COUPON_NOT_FOUND")
+        if not isinstance(result, list):
+            raise OperatorError(502, "INVALID_UPSTREAM_RESPONSE")
+        matches = [item for item in result if isinstance(item, dict)
+                   and str(item.get("code", "")).casefold() == code.casefold()]
+        if len(matches) != 1:
+            raise OperatorError(404, "COUPON_NOT_FOUND")
+        raw = matches[0]
+        return {"id": raw.get("id"), "code": raw.get("code", ""),
+                "status": raw.get("status", ""), "amount": raw.get("amount", "")}
+
+    async def affiliate_order(self, order_id):
+        raw, _ = await self.call(
+            "GET", f"orders/{order_id}", params={"context": "edit"},
+            not_found="ORDER_NOT_FOUND")
+        refunds, _ = await self.call(
+            "GET", f"orders/{order_id}/refunds", params={"per_page": 100},
+            not_found="ORDER_NOT_FOUND")
+        if not isinstance(raw, dict) or not isinstance(refunds, list):
+            raise OperatorError(502, "INVALID_UPSTREAM_RESPONSE")
+        lines = []
+        for line in raw.get("line_items", []):
+            if (not isinstance(line, dict) or not isinstance(line.get("id"), int)
+                    or not isinstance(line.get("product_id"), int)):
+                raise OperatorError(502, "INVALID_UPSTREAM_RESPONSE")
+            lines.append({"id": line["id"], "product_id": line["product_id"],
+                          "variation_id": line.get("variation_id", 0),
+                          "quantity": line.get("quantity", 0), "total": line.get("total", "")})
+        refunded = {}
+        for refund in refunds:
+            if not isinstance(refund, dict):
+                raise OperatorError(502, "INVALID_UPSTREAM_RESPONSE")
+            for line in refund.get("line_items", []):
+                if not isinstance(line, dict):
+                    raise OperatorError(502, "INVALID_UPSTREAM_RESPONSE")
+                original_id = None
+                for meta in line.get("meta_data", []):
+                    if isinstance(meta, dict) and meta.get("key") == "_refunded_item_id":
+                        try:
+                            original_id = int(meta.get("value"))
+                        except (TypeError, ValueError):
+                            raise OperatorError(502, "INVALID_UPSTREAM_RESPONSE") from None
+                if original_id is None:
+                    continue
+                try:
+                    amount = abs(Decimal(str(line.get("total", ""))))
+                except Exception:
+                    raise OperatorError(502, "INVALID_UPSTREAM_RESPONSE") from None
+                refunded[str(original_id)] = format(
+                    Decimal(refunded.get(str(original_id), "0")) + amount, "f")
+        codes = [item.get("code", "") for item in raw.get("coupon_lines", [])
+                 if isinstance(item, dict) and isinstance(item.get("code"), str)]
+        return {"order_id": raw.get("id"), "status": raw.get("status", ""),
+                "currency": raw.get("currency", ""), "coupon_codes": codes,
+                "line_items": lines, "refunds": refunded}
 
     async def get(self, product_id):
         raw, _ = await self.call("GET", f"products/{product_id}")
@@ -1225,7 +1328,10 @@ class Aw26ProductService:
                 await self.store.unlock(product_id, op)
 
 
-def create_router(store, woo=None, printful=None):
+def create_router(
+        store, woo=None, printful=None, auth=None,
+        audit_events=None, order_service=None, affiliate_store=None,
+        affiliate_service=None):
     from printful_api import (AW26_EDITORIAL_RECOMMENDATIONS, AW26_TEMPLATE_IDS,
                               PrintfulClient, normalize_mockup_task_result,
                               plan_mockup_batches)
@@ -1238,12 +1344,34 @@ def create_router(store, woo=None, printful=None):
     async def dispatch(request, action):
         try:
             token = os.getenv("OPERATOR_API_TOKEN", "")
-            if len(token) < 32:
-                raise OperatorError(503, "OPERATOR_NOT_CONFIGURED")
             supplied = request.headers.get("authorization", "")
-            if not hmac.compare_digest(supplied.encode(), ("Bearer " + token).encode()):
+            bearer_ok = (len(token) >= 32 and hmac.compare_digest(
+                supplied.encode(), ("Bearer " + token).encode()))
+            if bearer_ok:
+                request.state.operator_actor = "server_to_server"
+            elif auth is not None:
+                mutating = request.method not in {"GET", "HEAD", "OPTIONS"}
+                # Normal same-origin browser GET requests do not carry an
+                # Origin header.  Keep Origin + CSRF mandatory for every
+                # mutation while authenticating read-only requests by their
+                # strict, secure session cookie.
+                if mutating:
+                    auth.require_origin(request)
+                session = await auth.authenticate(request, csrf=mutating)
+                request.state.operator_actor = session.actor_id
+            elif len(token) < 32:
+                raise OperatorError(503, "OPERATOR_NOT_CONFIGURED")
+            else:
                 raise OperatorError(401, "UNAUTHORIZED")
             status, result = await action()
+        except AuthError as exc:
+            status, result = exc.status, {"error": exc.code}
+        except AuditEventError as exc:
+            status, result = exc.status, {"error": exc.code}
+            if exc.record is not None:
+                operation_id = exc.record.get("operation_id")
+                if operation_id:
+                    result["operation_id"] = operation_id
         except OperatorError as exc:
             status, result = exc.status, {"error": exc.code}
             if exc.details is not None:
@@ -1266,6 +1394,53 @@ def create_router(store, woo=None, printful=None):
         if not value.isascii() or not value.isdecimal() or not 1 <= int(value) <= 2147483647:
             raise OperatorError(400, "INVALID_PRODUCT_ID")
         return int(value)
+
+    def valid_uuid(value, code):
+        try:
+            parsed = uuid.UUID(value)
+        except (ValueError, TypeError, AttributeError):
+            raise OperatorError(400, code) from None
+        if str(parsed) != value.lower():
+            raise OperatorError(400, code)
+        return str(parsed)
+
+    def affiliate_writes_enabled():
+        if os.getenv("OPERATOR_AFFILIATE_WRITE_ENABLED") != "true":
+            raise OperatorError(403, "AFFILIATE_WRITES_DISABLED")
+
+    async def affiliate_body(request, model, limit=16384):
+        raw = await request.body()
+        if len(raw) > limit:
+            raise OperatorError(413, "BODY_TOO_LARGE")
+        try:
+            return model.model_validate_json(raw)
+        except ValidationError:
+            raise OperatorError(400, "INVALID_AFFILIATE_REQUEST") from None
+
+    def affiliate_filters(request):
+        allowed = {"page", "per_page", "status", "coupon_code", "search"}
+        if any(key not in allowed for key in request.query_params.keys()):
+            raise OperatorError(400, "INVALID_AFFILIATE_FILTER")
+        status = request.query_params.get("status")
+        if status is not None and status not in {"pending", "active", "suspended", "closed"}:
+            raise OperatorError(400, "INVALID_AFFILIATE_FILTER")
+        coupon = request.query_params.get("coupon_code")
+        search = request.query_params.get("search")
+        if coupon is not None and not re.fullmatch(r"[A-Za-z0-9_-]{2,100}", coupon):
+            raise OperatorError(400, "INVALID_AFFILIATE_FILTER")
+        if search is not None and (not search.strip() or len(search) > 100):
+            raise OperatorError(400, "INVALID_AFFILIATE_FILTER")
+        return status, coupon, search.strip() if search else None
+
+    def commission_filter(request):
+        allowed = {"page", "per_page", "status"}
+        if any(key not in allowed for key in request.query_params.keys()):
+            raise OperatorError(400, "INVALID_COMMISSION_FILTER")
+        status = request.query_params.get("status")
+        if status is not None and status not in {
+                "pending", "available", "reversed", "reserved", "paid"}:
+            raise OperatorError(400, "INVALID_COMMISSION_FILTER")
+        return status
 
     def valid_aw26_template(value):
         template_id = valid_id(value)
@@ -1362,6 +1537,12 @@ def create_router(store, woo=None, printful=None):
             return 200, {"status": "ok", "audit": "ok", "woocommerce": "ok",
                          **runtime_status(),
                          "writes_enabled": os.getenv("OPERATOR_WRITES_ENABLED") == "true",
+                         "order_create_enabled":
+                             os.getenv("OPERATOR_ORDER_CREATE_ENABLED") == "true",
+                         "email_send_enabled":
+                             os.getenv("OPERATOR_EMAIL_SEND_ENABLED") == "true",
+                         "affiliate_writes_enabled":
+                             os.getenv("OPERATOR_AFFILIATE_WRITE_ENABLED") == "true",
                          "aw26_product_writes_enabled":
                              os.getenv("AW26_PRODUCT_WRITE_ENABLED") == "true",
                          "aw26_publish_enabled": os.getenv("AW26_PUBLISH_ENABLED") == "true"}
@@ -1396,10 +1577,53 @@ def create_router(store, woo=None, printful=None):
             return 200, await service.woo.orders(order_filters(request))
         return await dispatch(request, action)
 
+    @router.post("/orders")
+    async def create_order(request: Request):
+        async def action():
+            if os.getenv("OPERATOR_ORDER_CREATE_ENABLED") != "true":
+                raise OperatorError(403, "ORDER_CREATION_DISABLED")
+            if order_service is None:
+                raise OperatorError(503, "ORDER_SERVICE_NOT_CONFIGURED")
+            raw = await request.body()
+            if len(raw) > 32768:
+                raise OperatorError(413, "BODY_TOO_LARGE")
+            try:
+                body = AdminOrderCreate.model_validate_json(raw)
+            except ValidationError:
+                raise OperatorError(400, "INVALID_ORDER_REQUEST") from None
+            return await order_service.create(
+                body, getattr(request.state, "operator_actor", "unknown"))
+        return await dispatch(request, action)
+
     @router.get("/orders/{id}")
     async def order(id: str, request: Request):
         async def action():
             return 200, await service.woo.order(valid_id(id))
+        return await dispatch(request, action)
+
+    @router.get("/email-templates")
+    async def email_templates(request: Request):
+        async def action():
+            return 200, await service.woo.operator_email_templates()
+        return await dispatch(request, action)
+
+    @router.post("/orders/{id}/email")
+    async def send_order_email(id: str, request: Request):
+        async def action():
+            if os.getenv("OPERATOR_EMAIL_SEND_ENABLED") != "true":
+                raise OperatorError(403, "EMAIL_SEND_DISABLED")
+            if order_service is None:
+                raise OperatorError(503, "ORDER_SERVICE_NOT_CONFIGURED")
+            order_id = valid_id(id)
+            raw = await request.body()
+            if len(raw) > 8192:
+                raise OperatorError(413, "BODY_TOO_LARGE")
+            try:
+                body = AdminOrderEmail.model_validate_json(raw)
+            except ValidationError:
+                raise OperatorError(400, "INVALID_EMAIL_REQUEST") from None
+            return await order_service.email(
+                order_id, body, getattr(request.state, "operator_actor", "unknown"))
         return await dispatch(request, action)
 
     @router.patch("/products/{product_id}")
@@ -1507,7 +1731,210 @@ def create_router(store, woo=None, printful=None):
     async def audit(request: Request):
         async def action():
             page, size = pagination(request)
-            return 200, {"operations": await store.audit(page, size), "page": page, "per_page": size}
+            events = []
+            if audit_events is not None:
+                events = await audit_events.store.list(page, size)
+            return 200, {"operations": await store.audit(page, size),
+                         "events": events, "page": page, "per_page": size}
+        return await dispatch(request, action)
+
+    @router.get("/affiliates")
+    async def affiliates(request: Request):
+        async def action():
+            if affiliate_store is None:
+                raise OperatorError(503, "AFFILIATES_NOT_CONFIGURED")
+            page, size = pagination(request)
+            status, coupon, search = affiliate_filters(request)
+            return 200, {"items": await affiliate_store.list_affiliates(
+                             page, size, status=status, coupon_code=coupon, search=search),
+                         "page": page, "per_page": size}
+        return await dispatch(request, action)
+
+    @router.get("/affiliates/{affiliate_id}")
+    async def affiliate(affiliate_id: str, request: Request):
+        async def action():
+            if affiliate_store is None:
+                raise OperatorError(503, "AFFILIATES_NOT_CONFIGURED")
+            parsed = valid_uuid(affiliate_id, "INVALID_AFFILIATE_ID")
+            result = await affiliate_store.get_affiliate(parsed)
+            if result is None:
+                raise OperatorError(404, "AFFILIATE_NOT_FOUND")
+            return 200, result
+        return await dispatch(request, action)
+
+    @router.post("/affiliates")
+    async def create_affiliate(request: Request):
+        async def action():
+            affiliate_writes_enabled()
+            if affiliate_service is None:
+                raise OperatorError(503, "AFFILIATES_NOT_CONFIGURED")
+            body = await affiliate_body(request, AffiliateCreate)
+            return await affiliate_service.create(
+                body, getattr(request.state, "operator_actor", "unknown"))
+        return await dispatch(request, action)
+
+    @router.patch("/affiliates/{affiliate_id}")
+    async def patch_affiliate(affiliate_id: str, request: Request):
+        async def action():
+            affiliate_writes_enabled()
+            if affiliate_service is None:
+                raise OperatorError(503, "AFFILIATES_NOT_CONFIGURED")
+            parsed = valid_uuid(affiliate_id, "INVALID_AFFILIATE_ID")
+            body = await affiliate_body(request, AffiliatePatch)
+            return await affiliate_service.patch(
+                parsed, body, getattr(request.state, "operator_actor", "unknown"))
+        return await dispatch(request, action)
+
+    @router.get("/affiliates/{affiliate_id}/commissions")
+    async def affiliate_commissions(affiliate_id: str, request: Request):
+        async def action():
+            if affiliate_store is None:
+                raise OperatorError(503, "AFFILIATES_NOT_CONFIGURED")
+            parsed = valid_uuid(affiliate_id, "INVALID_AFFILIATE_ID")
+            if await affiliate_store.get_affiliate(parsed) is None:
+                raise OperatorError(404, "AFFILIATE_NOT_FOUND")
+            page, size = pagination(request)
+            status = commission_filter(request)
+            return 200, {"items": await affiliate_store.list_commissions(
+                             parsed, page, size, status),
+                         "page": page, "per_page": size}
+        return await dispatch(request, action)
+
+    @router.get("/affiliates/{affiliate_id}/summary")
+    async def affiliate_summary(affiliate_id: str, request: Request):
+        async def action():
+            if affiliate_store is None:
+                raise OperatorError(503, "AFFILIATES_NOT_CONFIGURED")
+            parsed = valid_uuid(affiliate_id, "INVALID_AFFILIATE_ID")
+            affiliate_row = await affiliate_store.get_affiliate(parsed)
+            if affiliate_row is None:
+                raise OperatorError(404, "AFFILIATE_NOT_FOUND")
+            return 200, {"affiliate_id": parsed,
+                         "currency": "USD", **await affiliate_store.summary(parsed)}
+        return await dispatch(request, action)
+
+    @router.post("/affiliates/{affiliate_id}/commissions/sync")
+    async def sync_affiliate_commissions(affiliate_id: str, request: Request):
+        async def action():
+            affiliate_writes_enabled()
+            if affiliate_service is None:
+                raise OperatorError(503, "AFFILIATES_NOT_CONFIGURED")
+            parsed = valid_uuid(affiliate_id, "INVALID_AFFILIATE_ID")
+            body = await affiliate_body(request, CommissionSync)
+            return await affiliate_service.sync_order(
+                parsed, body, getattr(request.state, "operator_actor", "unknown"))
+        return await dispatch(request, action)
+
+    @router.post("/affiliates/{affiliate_id}/withdrawals")
+    async def create_affiliate_withdrawal(affiliate_id: str, request: Request):
+        async def action():
+            affiliate_writes_enabled()
+            if affiliate_service is None:
+                raise OperatorError(503, "AFFILIATES_NOT_CONFIGURED")
+            parsed = valid_uuid(affiliate_id, "INVALID_AFFILIATE_ID")
+            body = await affiliate_body(request, WithdrawalCreate)
+            return await affiliate_service.withdrawal(
+                parsed, body, getattr(request.state, "operator_actor", "unknown"))
+        return await dispatch(request, action)
+
+    @router.get("/affiliates/{affiliate_id}/withdrawals")
+    async def affiliate_withdrawals(affiliate_id: str, request: Request):
+        async def action():
+            if affiliate_store is None:
+                raise OperatorError(503, "AFFILIATES_NOT_CONFIGURED")
+            parsed = valid_uuid(affiliate_id, "INVALID_AFFILIATE_ID")
+            if await affiliate_store.get_affiliate(parsed) is None:
+                raise OperatorError(404, "AFFILIATE_NOT_FOUND")
+            page, size = pagination(request)
+            return 200, {"items": await affiliate_store.list_withdrawals(parsed, page, size),
+                         "page": page, "per_page": size}
+        return await dispatch(request, action)
+
+    @router.get("/affiliates/{affiliate_id}/audit")
+    async def affiliate_audit(affiliate_id: str, request: Request):
+        async def action():
+            if affiliate_store is None or audit_events is None:
+                raise OperatorError(503, "AFFILIATES_NOT_CONFIGURED")
+            parsed = valid_uuid(affiliate_id, "INVALID_AFFILIATE_ID")
+            if await affiliate_store.get_affiliate(parsed) is None:
+                raise OperatorError(404, "AFFILIATE_NOT_FOUND")
+            page, size = pagination(request)
+            entity_ids = await affiliate_store.affiliate_audit_entity_ids(parsed)
+            actions = [
+                "affiliate.create", "affiliate.update", "commission.sync",
+                "commission.available", "commission.reverse", "withdrawal.create",
+                "withdrawal.approve", "withdrawal.paid", "withdrawal.cancelled",
+            ]
+            items = await audit_events.store.list_for_entities(
+                actions, entity_ids, page, size)
+            return 200, {"items": items, "page": page, "per_page": size}
+        return await dispatch(request, action)
+
+    @router.post("/commissions/{commission_id}/approve")
+    async def approve_commission(commission_id: str, request: Request):
+        async def action():
+            affiliate_writes_enabled()
+            if affiliate_service is None:
+                raise OperatorError(503, "AFFILIATES_NOT_CONFIGURED")
+            parsed = valid_uuid(commission_id, "INVALID_COMMISSION_ID")
+            body = await affiliate_body(request, CommissionMutation)
+            return await affiliate_service.transition(
+                parsed, "available", body,
+                getattr(request.state, "operator_actor", "unknown"))
+        return await dispatch(request, action)
+
+    @router.post("/commissions/{commission_id}/reverse")
+    async def reverse_commission(commission_id: str, request: Request):
+        async def action():
+            affiliate_writes_enabled()
+            if affiliate_service is None:
+                raise OperatorError(503, "AFFILIATES_NOT_CONFIGURED")
+            parsed = valid_uuid(commission_id, "INVALID_COMMISSION_ID")
+            body = await affiliate_body(request, CommissionMutation)
+            return await affiliate_service.transition(
+                parsed, "reversed", body,
+                getattr(request.state, "operator_actor", "unknown"))
+        return await dispatch(request, action)
+
+    @router.post("/withdrawals/{withdrawal_id}/approve")
+    async def approve_withdrawal(withdrawal_id: str, request: Request):
+        async def action():
+            affiliate_writes_enabled()
+            if affiliate_service is None:
+                raise OperatorError(503, "AFFILIATES_NOT_CONFIGURED")
+            parsed = valid_uuid(withdrawal_id, "INVALID_WITHDRAWAL_ID")
+            body = await affiliate_body(request, WithdrawalMutation)
+            return await affiliate_service.transition_withdrawal(
+                parsed, "approved", body,
+                getattr(request.state, "operator_actor", "unknown"))
+        return await dispatch(request, action)
+
+    @router.post("/withdrawals/{withdrawal_id}/paid")
+    async def mark_withdrawal_paid(withdrawal_id: str, request: Request):
+        async def action():
+            affiliate_writes_enabled()
+            if affiliate_service is None:
+                raise OperatorError(503, "AFFILIATES_NOT_CONFIGURED")
+            parsed = valid_uuid(withdrawal_id, "INVALID_WITHDRAWAL_ID")
+            body = await affiliate_body(request, WithdrawalMutation)
+            if not body.reference:
+                raise OperatorError(400, "PAYMENT_REFERENCE_REQUIRED")
+            return await affiliate_service.transition_withdrawal(
+                parsed, "paid", body,
+                getattr(request.state, "operator_actor", "unknown"))
+        return await dispatch(request, action)
+
+    @router.post("/withdrawals/{withdrawal_id}/cancel")
+    async def cancel_withdrawal(withdrawal_id: str, request: Request):
+        async def action():
+            affiliate_writes_enabled()
+            if affiliate_service is None:
+                raise OperatorError(503, "AFFILIATES_NOT_CONFIGURED")
+            parsed = valid_uuid(withdrawal_id, "INVALID_WITHDRAWAL_ID")
+            body = await affiliate_body(request, CommissionMutation)
+            return await affiliate_service.transition_withdrawal(
+                parsed, "cancelled", body,
+                getattr(request.state, "operator_actor", "unknown"))
         return await dispatch(request, action)
 
     @router.get("/printful/status")

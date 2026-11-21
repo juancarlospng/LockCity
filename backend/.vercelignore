@@ -1,0 +1,9 @@
+.env*
+server.py
+.pytest*
+.mypy*
+__pycache__/
+test_*.py
+staging_operator_admin_validation.py
+apply_staging_migration_006.ps1
+supabase/
