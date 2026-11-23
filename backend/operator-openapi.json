@@ -2249,6 +2249,121 @@
         }
       }
     },
+    "/api/operator/v1/referrals/{slug}": {
+      "get": {
+        "operationId": "resolveReferral",
+        "security": [
+          {
+            "OperatorBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$",
+              "minLength": 2,
+              "maxLength": 80
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReferralResolution"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid input",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Writes disabled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Product not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Version conflict, idempotency conflict or operation busy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Body too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "WooCommerce or verification error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Not configured, unavailable or uncertain outcome",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/operator/v1/affiliates/{id}": {
       "get": {
         "operationId": "getAffiliate",
@@ -6003,9 +6118,32 @@
             "type": "string"
           },
           "coupon_code": {
-            "pattern": "^[A-Za-z0-9_-]{2,100}$",
-            "title": "Coupon Code",
-            "type": "string"
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z0-9_-]{2,100}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Coupon Code"
+          },
+          "referral_slug": {
+            "anyOf": [
+              {
+                "maxLength": 80,
+                "minLength": 2,
+                "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Referral Slug"
           },
           "commission_rate": {
             "anyOf": [
@@ -6045,7 +6183,6 @@
         },
         "required": [
           "display_name",
-          "coupon_code",
           "reason",
           "idempotency_key"
         ],
@@ -6099,6 +6236,21 @@
             ],
             "default": null,
             "title": "Coupon Code"
+          },
+          "referral_slug": {
+            "anyOf": [
+              {
+                "maxLength": 80,
+                "minLength": 2,
+                "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Referral Slug"
           },
           "commission_rate": {
             "anyOf": [
@@ -7048,7 +7200,6 @@
           "affiliate_id",
           "display_name",
           "status",
-          "coupon_code",
           "commission_rate",
           "created_at",
           "updated_at"
@@ -7065,7 +7216,17 @@
             "type": "string"
           },
           "coupon_code": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "referral_slug": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
           },
           "commission_rate": {
             "type": "string"
@@ -7130,6 +7291,23 @@
           },
           "affiliate": {
             "$ref": "#/components/schemas/Affiliate"
+          }
+        }
+      },
+      "ReferralResolution": {
+        "type": "object",
+        "required": [
+          "affiliate_id",
+          "referral_slug"
+        ],
+        "properties": {
+          "affiliate_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "referral_slug": {
+            "type": "string",
+            "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
           }
         }
       },

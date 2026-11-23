@@ -35,6 +35,7 @@ class MemoryAffiliateStore:
         self.affiliate_id = str(uuid.uuid4())
         self.affiliate = {"affiliate_id": self.affiliate_id, "display_name": "Creator",
                           "status": "active", "coupon_code": "CREATOR",
+                          "referral_slug": "creator",
                           "commission_rate": "0.050000"}
         self.commissions = {}
         self.withdrawals = []
@@ -44,8 +45,11 @@ class MemoryAffiliateStore:
         return copy.deepcopy(self.affiliate) if affiliate_id == self.affiliate_id else None
 
     async def create_affiliate(self, values):
+        if values["referral_slug"] == "creator":
+            raise AuditEventError(409, "REFERRAL_SLUG_ALREADY_ASSIGNED")
         self.affiliate.update({"display_name": values["display_name"],
                                "coupon_code": values["coupon_code"],
+                               "referral_slug": values["referral_slug"],
                                "commission_rate": str(values["commission_rate"]),
                                "status": values["status"]})
         return copy.deepcopy(self.affiliate)
@@ -56,6 +60,11 @@ class MemoryAffiliateStore:
         self.affiliate.update({key: str(value) if isinstance(value, Decimal) else value
                                for key, value in changes.items()})
         return copy.deepcopy(self.affiliate)
+
+    async def get_active_affiliate_by_slug(self, referral_slug):
+        if self.affiliate["status"] == "active" and self.affiliate["referral_slug"] == referral_slug:
+            return {"affiliate_id": self.affiliate_id, "referral_slug": referral_slug}
+        return None
 
     async def sync_commissions(self, affiliate_id, rows):
         self.sync_calls += 1
@@ -146,7 +155,8 @@ class Woo:
                       "coupon_codes": ["CREATOR"], "line_items": [
                           {"id": 77, "product_id": 3745, "variation_id": 0,
                            "quantity": 1, "total": "100.00", "total_tax": "8.00"}],
-                      "shipping_total": "20.00", "refunds": {}}
+                      "shipping_total": "20.00", "refunds": {},
+                      "affiliate_attribution": None}
 
     async def coupon_by_code(self, code):
         if code.casefold() != self.coupon["code"].casefold():
@@ -194,6 +204,48 @@ def test_create_can_explicitly_activate_after_coupon_validation():
     assert result["affiliate"]["status"] == "active"
 
 
+def test_referral_only_affiliate_normalizes_slug_and_is_audited():
+    service, store, _, audit = setup_service()
+    body = AffiliateCreate.model_validate({
+        "display_name": "Referral Creator", "referral_slug": "Test-One",
+        "commission_rate": "0.05", "status": "active",
+        "reason": "Approved referral creator",
+        "idempotency_key": "affiliate-referral-create-01"})
+    result = run(service.create(body, "admin"))[1]
+    assert result["affiliate"]["referral_slug"] == "test-one"
+    assert result["affiliate"]["coupon_code"] is None
+    assert next(iter(audit.records.values()))["state"] == "verified"
+
+
+def test_affiliate_requires_coupon_or_referral_slug():
+    with pytest.raises(ValidationError):
+        AffiliateCreate.model_validate({
+            "display_name": "No attribution", "reason": "Invalid setup",
+            "idempotency_key": "affiliate-no-attribution-01"})
+
+
+def test_duplicate_referral_slug_is_rejected():
+    service, _, _, _ = setup_service()
+    body = AffiliateCreate.model_validate({
+        "display_name": "Duplicate", "referral_slug": "creator",
+        "reason": "Duplicate referral test",
+        "idempotency_key": "affiliate-referral-duplicate-01"})
+    with pytest.raises(AuditEventError, match="REFERRAL_SLUG_ALREADY_ASSIGNED"):
+        run(service.create(body, "admin"))
+
+
+def test_referral_slug_change_is_audited():
+    service, store, _, audit = setup_service()
+    from operator_affiliates import AffiliatePatch
+    body = AffiliatePatch.model_validate({
+        "referral_slug": "new-creator", "reason": "Creator requested a new slug",
+        "idempotency_key": "affiliate-referral-update-01"})
+    result = run(service.patch(store.affiliate_id, body, "admin"))[1]
+    assert result["affiliate"]["referral_slug"] == "new-creator"
+    event = next(iter(audit.records.values()))
+    assert event["action"] == "affiliate.update" and event["state"] == "verified"
+
+
 def test_missing_or_discount_coupon_is_rejected():
     service, _, woo, _ = setup_service()
     body = AffiliateCreate.model_validate({"display_name": "Bad", "coupon_code": "MISSING",
@@ -214,6 +266,54 @@ def test_order_without_affiliate_coupon_is_not_commissioned():
     with pytest.raises(AuditEventError, match="AFFILIATE_COUPON_NOT_USED"):
         run(service.sync_order(store.affiliate_id, sync_body(), "admin"))
     assert store.commissions == {}
+
+
+def test_referral_metadata_has_priority_over_coupon_fallback():
+    service, store, woo, _ = setup_service()
+    woo.order["coupon_codes"] = []
+    woo.order["affiliate_attribution"] = {
+        "affiliate_id": store.affiliate_id,
+        "source": "referral_link",
+        "attributed_at": "2026-11-23T00:00:00+00:00",
+    }
+    result = run(service.sync_order(store.affiliate_id, sync_body(), "admin"))[1]
+    assert result["commissions"][0]["commission_amount"] == "5.00"
+
+
+def test_on_hold_fixture_is_eligible_only_in_staging(monkeypatch):
+    service, store, woo, _ = setup_service()
+    woo.order["status"] = "on-hold"
+    woo.order["coupon_codes"] = []
+    woo.order["affiliate_attribution"] = {
+        "affiliate_id": store.affiliate_id,
+        "source": "referral_link",
+        "attributed_at": "2026-11-23T00:00:00+00:00",
+    }
+    monkeypatch.setenv("APP_ENV", "production")
+    with pytest.raises(AuditEventError, match="ORDER_NOT_COMMISSION_ELIGIBLE"):
+        run(service.sync_order(store.affiliate_id, sync_body(), "admin"))
+    monkeypatch.setenv("APP_ENV", "staging")
+    result = run(service.sync_order(
+        store.affiliate_id, sync_body("affiliate-staging-onhold-01"), "admin"))[1]
+    assert result["commissions"][0]["status"] == "pending"
+
+
+def test_referral_metadata_cannot_attribute_to_a_different_affiliate():
+    service, store, woo, _ = setup_service()
+    woo.order["affiliate_attribution"] = {
+        "affiliate_id": str(uuid.uuid4()),
+        "source": "referral_link",
+        "attributed_at": "2026-11-23T00:00:00+00:00",
+    }
+    with pytest.raises(AuditEventError, match="AFFILIATE_ATTRIBUTION_MISMATCH"):
+        run(service.sync_order(store.affiliate_id, sync_body(), "admin"))
+
+
+def test_partial_or_invalid_referral_metadata_does_not_fall_back_to_coupon():
+    service, store, woo, _ = setup_service()
+    woo.order["affiliate_attribution"] = {"affiliate_id": store.affiliate_id}
+    with pytest.raises(AuditEventError, match="INVALID_AFFILIATE_ATTRIBUTION"):
+        run(service.sync_order(store.affiliate_id, sync_body(), "admin"))
 
 
 def test_shipping_and_tax_are_excluded_and_rate_is_snapshotted_once():

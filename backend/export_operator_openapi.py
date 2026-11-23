@@ -195,11 +195,14 @@ def contract():
             "events": {"type": "array", "items": {"type": "object"}},
             "page": {"type": "integer"}, "per_page": {"type": "integer"}}},
         "Affiliate": {"type": "object", "required": [
-            "affiliate_id", "display_name", "status", "coupon_code", "commission_rate",
+            "affiliate_id", "display_name", "status", "commission_rate",
             "created_at", "updated_at"], "properties": {
                 "affiliate_id": {"type": "string", "format": "uuid"},
                 "display_name": {"type": "string"}, "status": {"type": "string"},
-                "coupon_code": {"type": "string"}, "commission_rate": {"type": "string"},
+                "coupon_code": {"type": ["string", "null"]},
+                "referral_slug": {"type": ["string", "null"],
+                                  "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"},
+                "commission_rate": {"type": "string"},
                 "pending": {"type": "string"}, "available": {"type": "string"},
                 "reserved": {"type": "string"}, "paid": {"type": "string"},
                 "total_commissions": {"type": "integer"},
@@ -213,6 +216,11 @@ def contract():
             "operation_id": {"type": "string", "format": "uuid"},
             "verified": {"type": "boolean"}, "replayed": {"type": "boolean"},
             "affiliate": {"$ref": "#/components/schemas/Affiliate"}}},
+        "ReferralResolution": {"type": "object", "required": [
+            "affiliate_id", "referral_slug"], "properties": {
+                "affiliate_id": {"type": "string", "format": "uuid"},
+                "referral_slug": {"type": "string",
+                                  "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"}}},
         "Commission": {"type": "object", "properties": {
             "commission_id": {"type": "string", "format": "uuid"},
             "affiliate_id": {"type": "string", "format": "uuid"},
@@ -482,6 +490,10 @@ def contract():
         ("/audit", "get", "getAudit", "Audit", pagination),
         ("/affiliates", "get", "getAffiliates", "AffiliateList", affiliate_filters),
         ("/affiliates", "post", "createAffiliate", "AffiliateMutationResult", []),
+        ("/referrals/{slug}", "get", "resolveReferral", "ReferralResolution", [{
+            "name": "slug", "in": "path", "required": True,
+            "schema": {"type": "string", "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$",
+                       "minLength": 2, "maxLength": 80}}]),
         ("/affiliates/{id}", "get", "getAffiliate", "Affiliate", affiliate_identifier),
         ("/affiliates/{id}", "patch", "updateAffiliate", "AffiliateMutationResult", affiliate_identifier),
         ("/affiliates/{id}/commissions", "get", "getAffiliateCommissions", "CommissionList",

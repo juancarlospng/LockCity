@@ -31,6 +31,11 @@ class AffiliateStore:
             return None
         return {"affiliate_id": affiliate_id, "display_name": "Creator"}
 
+    async def get_active_affiliate_by_slug(self, referral_slug):
+        if referral_slug == "test-one":
+            return {"affiliate_id": AFFILIATE_ID, "referral_slug": referral_slug}
+        return None
+
     async def list_commissions(self, _affiliate_id, _page, _size, _status=None):
         return []
 
@@ -150,6 +155,15 @@ def test_affiliate_routes_reject_unauthenticated_requests(monkeypatch):
     app, _, _ = build(monkeypatch)
     response = request(app, "GET", "/affiliates", headers={})
     assert response.status_code == 401
+
+
+def test_referral_resolution_returns_only_active_minimal_identity(monkeypatch):
+    app, _, _ = build(monkeypatch)
+    response = request(app, "GET", "/referrals/test-one")
+    assert response.status_code == 200
+    assert response.json() == {"affiliate_id": AFFILIATE_ID, "referral_slug": "test-one"}
+    assert request(app, "GET", "/referrals/suspended").status_code == 404
+    assert request(app, "GET", "/referrals/INVALID").status_code == 404
 
 
 def test_browser_session_reads_do_not_require_origin_but_mutations_do(monkeypatch):

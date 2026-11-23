@@ -96,13 +96,13 @@
     app.innerHTML = `<div class="page-head"><div><div class="eyebrow">Affiliate administration</div><h1>Affiliates</h1></div>
       <a class="button" href="/operator/affiliates/new">New affiliate</a></div>
       <form class="filters" id="filters">
-        <input name="search" value="${esc(params.get('search')||'')}" placeholder="Search name or code" aria-label="Search">
+        <input name="search" value="${esc(params.get('search')||'')}" placeholder="Search name, slug or code" aria-label="Search">
         <select name="status" aria-label="Status"><option value="">All statuses</option>${['pending','active','suspended','closed'].map(v=>`<option ${params.get('status')===v?'selected':''}>${v}</option>`).join('')}</select>
         <input name="coupon_code" value="${esc(params.get('coupon_code')||'')}" placeholder="Coupon code" aria-label="Coupon code">
         <button type="submit" class="ghost">Filter</button>
       </form>
-      <div class="table-wrap"><table><thead><tr><th>Name</th><th>Status</th><th>Coupon</th><th>Rate</th><th>Pending</th><th>Available</th><th>Reserved</th><th>Paid</th><th>Created</th></tr></thead>
-      <tbody>${data.items.map(row=>`<tr><td><a href="/operator/affiliates/${esc(row.affiliate_id)}"><strong>${esc(row.display_name)}</strong><br><span class="muted">${esc(row.affiliate_id)}</span></a></td><td>${status(row.status)}</td><td>${esc(row.coupon_code)}</td><td>${pct(row.commission_rate)}</td><td>${money(row.pending)}</td><td>${money(row.available)}</td><td>${money(row.reserved)}</td><td>${money(row.paid)}</td><td>${date(row.created_at)}</td></tr>`).join('') || `<tr><td colspan="9" class="empty">No affiliates found.</td></tr>`}</tbody></table></div>`;
+      <div class="table-wrap"><table><thead><tr><th>Name</th><th>Status</th><th>Referral slug</th><th>Coupon fallback</th><th>Rate</th><th>Pending</th><th>Available</th><th>Reserved</th><th>Paid</th><th>Created</th></tr></thead>
+      <tbody>${data.items.map(row=>`<tr><td><a href="/operator/affiliates/${esc(row.affiliate_id)}"><strong>${esc(row.display_name)}</strong><br><span class="muted">${esc(row.affiliate_id)}</span></a></td><td>${status(row.status)}</td><td>${row.referral_slug?`/r/${esc(row.referral_slug)}`:'—'}</td><td>${esc(row.coupon_code)||'—'}</td><td>${pct(row.commission_rate)}</td><td>${money(row.pending)}</td><td>${money(row.available)}</td><td>${money(row.reserved)}</td><td>${money(row.paid)}</td><td>${date(row.created_at)}</td></tr>`).join('') || `<tr><td colspan="10" class="empty">No affiliates found.</td></tr>`}</tbody></table></div>`;
     document.querySelector('#filters').addEventListener('submit', (event) => {
       event.preventDefault(); const form = new FormData(event.currentTarget); const next = new URLSearchParams();
       for (const [name,value] of form) if (String(value).trim()) next.set(name,String(value).trim());
@@ -112,10 +112,11 @@
 
   async function renderNew() {
     app.innerHTML = `<div class="page-head"><div><div class="eyebrow">Affiliate administration</div><h1>New affiliate</h1></div></div>
-      <section class="panel"><p>The coupon must already exist in WooCommerce and have a 0% discount. No coupon is created here.</p>
+      <section class="panel"><p>Add a unique referral slug, an existing zero-discount Woo coupon fallback, or both. No coupon is created here.</p>
       <form id="affiliate-form" class="grid two">
         <div class="field"><label>Display name</label><input name="display_name" maxlength="200" required></div>
-        <div class="field"><label>Existing Woo coupon</label><input name="coupon_code" pattern="[A-Za-z0-9_-]{2,100}" required></div>
+        <div class="field"><label>Referral slug</label><input name="referral_slug" pattern="[a-z0-9]+(?:-[a-z0-9]+)*" maxlength="80"></div>
+        <div class="field"><label>Existing Woo coupon (optional fallback)</label><input name="coupon_code" pattern="[A-Za-z0-9_-]{2,100}"></div>
         <div class="field"><label>Commission rate (%)</label><input name="commission_rate" type="number" min="0" max="100" step="0.01" value="5" required></div>
         <div class="field"><label>Status</label><select name="status"><option value="pending">pending</option><option value="active">active</option></select></div>
         <div class="field"><label>Audit reason</label><input name="reason" minlength="3" maxlength="500" required></div>
@@ -126,7 +127,8 @@
       const rate = Number(form.get('commission_rate')) / 100;
       if (!confirm(`Create this affiliate at ${(rate*100).toFixed(2)}% commission?`)) return;
       try {
-        const result = await api('/affiliates',{method:'POST',body:JSON.stringify({display_name:form.get('display_name'),coupon_code:form.get('coupon_code'),commission_rate:String(rate),status:form.get('status'),reason:form.get('reason'),idempotency_key:key('affiliate-create')})});
+        const coupon=String(form.get('coupon_code')||'').trim()||null; const slug=String(form.get('referral_slug')||'').trim()||null;
+        const result = await api('/affiliates',{method:'POST',body:JSON.stringify({display_name:form.get('display_name'),coupon_code:coupon,referral_slug:slug,commission_rate:String(rate),status:form.get('status'),reason:form.get('reason'),idempotency_key:key('affiliate-create')})});
         location.assign(`/operator/affiliates/${result.affiliate.affiliate_id}`);
       } catch(error){ notice(`Create failed: ${error.message}`,true); }
     });
@@ -143,18 +145,19 @@
       <section class="grid four"><div class="metric"><span>Pending</span><strong>${money(summary.pending)}</strong></div><div class="metric"><span>Available</span><strong>${money(summary.available)}</strong></div><div class="metric"><span>Reserved</span><strong>${money(summary.reserved)}</strong></div><div class="metric"><span>Paid</span><strong>${money(summary.paid)}</strong></div></section>
       <section class="grid two"><div class="panel"><h2>Settings</h2><form id="update-form" class="grid">
         <div class="field"><label>Display name</label><input name="display_name" value="${esc(affiliate.display_name)}" required></div>
-        <div class="field"><label>Coupon code</label><input name="coupon_code" value="${esc(affiliate.coupon_code)}" required></div>
+        <div class="field"><label>Referral slug</label><input name="referral_slug" value="${esc(affiliate.referral_slug)}" pattern="[a-z0-9]+(?:-[a-z0-9]+)*" maxlength="80"></div>
+        <div class="field"><label>Coupon fallback</label><input name="coupon_code" value="${esc(affiliate.coupon_code)}" pattern="[A-Za-z0-9_-]{2,100}"></div>
         <div class="field"><label>Commission rate (%)</label><input name="commission_rate" type="number" min="0" max="100" step="0.01" value="${(Number(affiliate.commission_rate)*100).toFixed(2)}" required></div>
         <div class="field"><label>Status</label><select name="status">${['pending','active','suspended','closed'].map(v=>`<option ${affiliate.status===v?'selected':''}>${v}</option>`).join('')}</select></div>
         <div class="field"><label>Audit reason</label><input name="reason" minlength="3" maxlength="500" required></div>
         <button type="submit" ${writesEnabled?'':'disabled'}>Save changes</button></form></div>
-        <div class="panel"><h2>Attribution</h2><p><strong>${esc(affiliate.coupon_code)}</strong><br>Existing zero-discount WooCommerce coupon.</p><p>Rate: ${pct(affiliate.commission_rate)}</p><p>${summary.total_orders_attributed} attributed orders · ${summary.total_commissions} commissions</p><p>Created ${date(affiliate.created_at)}</p></div></section>
+        <div class="panel"><h2>Attribution</h2><p><strong>${affiliate.referral_slug?`/r/${esc(affiliate.referral_slug)}`:'No referral link'}</strong><br>Signed first-party referral attribution.</p><p>Coupon fallback: ${esc(affiliate.coupon_code)||'none'}</p><p>Rate: ${pct(affiliate.commission_rate)}</p><p>${summary.total_orders_attributed} attributed orders · ${summary.total_commissions} commissions</p><p>Created ${date(affiliate.created_at)}</p></div></section>
       <section class="panel audit"><h2>Audit trail</h2>${audit.items.map(item=>`<p><strong>${esc(item.action)}</strong> ${status(item.state)}<br><span class="muted">${date(item.created_at)} · ${esc(item.actor_id)} · ${esc(item.reason)}</span></p>`).join('') || '<p>No relevant audit events yet.</p>'}</section>`;
     document.querySelector('#update-form').addEventListener('submit', async (event) => {
       event.preventDefault(); const form=new FormData(event.currentTarget); const nextRate=Number(form.get('commission_rate'))/100;
       const sensitive = nextRate !== Number(affiliate.commission_rate);
       if (sensitive && !confirm(`Confirm commission-rate change to ${(nextRate*100).toFixed(2)}%. This affects future sales only.`)) return;
-      try { await api(`/affiliates/${id}`,{method:'PATCH',body:JSON.stringify({display_name:form.get('display_name'),coupon_code:form.get('coupon_code'),commission_rate:String(nextRate),status:form.get('status'),reason:form.get('reason'),idempotency_key:key('affiliate-update')})}); notice('Affiliate updated.'); await renderDetail(id); }
+      try { const coupon=String(form.get('coupon_code')||'').trim()||null; const slug=String(form.get('referral_slug')||'').trim()||null; await api(`/affiliates/${id}`,{method:'PATCH',body:JSON.stringify({display_name:form.get('display_name'),coupon_code:coupon,referral_slug:slug,commission_rate:String(nextRate),status:form.get('status'),reason:form.get('reason'),idempotency_key:key('affiliate-update')})}); notice('Affiliate updated.'); await renderDetail(id); }
       catch(error){notice(`Update failed: ${error.message}`,true);}
     });
   }

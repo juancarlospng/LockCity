@@ -2,12 +2,15 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import uuid
+from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Any, Literal
 
 import asyncpg
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, model_validator
+from pydantic import (BaseModel, ConfigDict, Field, StrictInt, StrictStr,
+                      field_validator, model_validator)
 
 from operator_audit import AuditEventError, AuditEvents
 
@@ -33,11 +36,25 @@ def money_text(value: Decimal) -> str:
 class AffiliateCreate(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     display_name: StrictStr = Field(min_length=1, max_length=200)
-    coupon_code: StrictStr = Field(pattern=r"^[A-Za-z0-9_-]{2,100}$")
+    coupon_code: StrictStr | None = Field(
+        default=None, pattern=r"^[A-Za-z0-9_-]{2,100}$")
+    referral_slug: StrictStr | None = Field(
+        default=None, pattern=r"^[a-z0-9]+(?:-[a-z0-9]+)*$", min_length=2, max_length=80)
     commission_rate: Decimal = Field(default=Decimal("0.05"), ge=0, le=1)
     status: Literal["pending", "active"] = "pending"
     reason: StrictStr = Field(min_length=3, max_length=500)
     idempotency_key: StrictStr = Field(pattern=r"^[A-Za-z0-9_-]{16,128}$")
+
+    @field_validator("referral_slug", mode="before")
+    @classmethod
+    def normalize_referral_slug(cls, value):
+        return value.strip().lower() if isinstance(value, str) else value
+
+    @model_validator(mode="after")
+    def has_attribution_method(self):
+        if self.coupon_code is None and self.referral_slug is None:
+            raise ValueError("coupon_code or referral_slug is required")
+        return self
 
 
 class AffiliatePatch(BaseModel):
@@ -45,16 +62,23 @@ class AffiliatePatch(BaseModel):
     display_name: StrictStr | None = Field(default=None, min_length=1, max_length=200)
     status: Literal["pending", "active", "suspended", "closed"] | None = None
     coupon_code: StrictStr | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{2,100}$")
+    referral_slug: StrictStr | None = Field(
+        default=None, pattern=r"^[a-z0-9]+(?:-[a-z0-9]+)*$", min_length=2, max_length=80)
     commission_rate: Decimal | None = Field(default=None, ge=0, le=1)
     reason: StrictStr = Field(min_length=3, max_length=500)
     idempotency_key: StrictStr = Field(pattern=r"^[A-Za-z0-9_-]{16,128}$")
 
     @model_validator(mode="after")
     def has_change(self):
-        if all(getattr(self, name) is None for name in (
-                "display_name", "status", "coupon_code", "commission_rate")):
+        if not self.model_fields_set.intersection({
+                "display_name", "status", "coupon_code", "referral_slug", "commission_rate"}):
             raise ValueError("at least one editable field is required")
         return self
+
+    @field_validator("referral_slug", mode="before")
+    @classmethod
+    def normalize_referral_slug(cls, value):
+        return value.strip().lower() if isinstance(value, str) else value
 
 
 class CommissionSync(BaseModel):
@@ -116,6 +140,7 @@ class PostgresAffiliateStore:
         pool = await self._get_pool()
         rows = await pool.fetch(
             """SELECT a.affiliate_id, a.display_name, a.status, a.coupon_code,
+                      a.referral_slug,
                       a.commission_rate, a.created_at, a.updated_at,
                       COALESCE(s.pending, 0) pending,
                       COALESCE(s.available, 0) available,
@@ -153,7 +178,8 @@ class PostgresAffiliateStore:
                WHERE ($1::text IS NULL OR a.status = $1)
                  AND ($2::text IS NULL OR lower(a.coupon_code) = lower($2))
                  AND ($3::text IS NULL OR a.display_name ILIKE '%' || $3 || '%'
-                      OR a.coupon_code ILIKE '%' || $3 || '%')
+                      OR a.coupon_code ILIKE '%' || $3 || '%'
+                      OR a.referral_slug ILIKE '%' || $3 || '%')
                ORDER BY a.created_at DESC LIMIT $4 OFFSET $5""",
             status, coupon_code, search, size, (page - 1) * size)
         return [self._record(row) for row in rows]
@@ -161,7 +187,7 @@ class PostgresAffiliateStore:
     async def get_affiliate(self, affiliate_id: str):
         pool = await self._get_pool()
         row = await pool.fetchrow(
-            """SELECT affiliate_id, display_name, status, coupon_code,
+            """SELECT affiliate_id, display_name, status, coupon_code, referral_slug,
                       commission_rate, created_at, updated_at
                FROM public.affiliates WHERE affiliate_id = $1""", uuid.UUID(affiliate_id))
         return self._record(row)
@@ -171,18 +197,21 @@ class PostgresAffiliateStore:
         try:
             row = await pool.fetchrow(
                 """INSERT INTO public.affiliates
-                       (display_name, status, coupon_code, commission_rate)
-                   VALUES ($1, $2, $3, $4)
-                   RETURNING affiliate_id, display_name, status, coupon_code,
+                       (display_name, status, coupon_code, referral_slug, commission_rate)
+                   VALUES ($1, $2, $3, $4, $5)
+                   RETURNING affiliate_id, display_name, status, coupon_code, referral_slug,
                              commission_rate, created_at, updated_at""",
                 values["display_name"], values["status"], values["coupon_code"],
-                values["commission_rate"])
-        except asyncpg.UniqueViolationError:
-            raise AuditEventError(409, "COUPON_ALREADY_ASSIGNED") from None
+                values["referral_slug"], values["commission_rate"])
+        except asyncpg.UniqueViolationError as exc:
+            code = ("REFERRAL_SLUG_ALREADY_ASSIGNED"
+                    if exc.constraint_name == "affiliates_referral_slug_unique"
+                    else "COUPON_ALREADY_ASSIGNED")
+            raise AuditEventError(409, code) from None
         return self._record(row)
 
     async def update_affiliate(self, affiliate_id: str, changes: dict[str, Any]):
-        allowed = {"display_name", "status", "coupon_code", "commission_rate"}
+        allowed = {"display_name", "status", "coupon_code", "referral_slug", "commission_rate"}
         if not changes or set(changes) - allowed:
             raise AuditEventError(500, "INVALID_AFFILIATE_UPDATE")
         assignments, values = [], []
@@ -196,10 +225,22 @@ class PostgresAffiliateStore:
                 f"""UPDATE public.affiliates
                     SET {', '.join(assignments)}, updated_at = now()
                     WHERE affiliate_id = ${len(values)}
-                    RETURNING affiliate_id, display_name, status, coupon_code,
+                    RETURNING affiliate_id, display_name, status, coupon_code, referral_slug,
                               commission_rate, created_at, updated_at""", *values)
-        except asyncpg.UniqueViolationError:
-            raise AuditEventError(409, "COUPON_ALREADY_ASSIGNED") from None
+        except asyncpg.UniqueViolationError as exc:
+            code = ("REFERRAL_SLUG_ALREADY_ASSIGNED"
+                    if exc.constraint_name == "affiliates_referral_slug_unique"
+                    else "COUPON_ALREADY_ASSIGNED")
+            raise AuditEventError(409, code) from None
+        return self._record(row)
+
+    async def get_active_affiliate_by_slug(self, referral_slug: str):
+        pool = await self._get_pool()
+        row = await pool.fetchrow(
+            """SELECT affiliate_id, referral_slug
+               FROM public.affiliates
+               WHERE lower(referral_slug) = lower($1) AND status = 'active'""",
+            referral_slug)
         return self._record(row)
 
     async def list_commissions(
@@ -523,6 +564,26 @@ class AffiliateService:
             raise AuditEventError(409, "AFFILIATE_COUPON_MUST_HAVE_ZERO_DISCOUNT")
         return {"id": coupon.get("id"), "code": coupon["code"]}
 
+    @staticmethod
+    def _referral_affiliate_id(order: dict[str, Any]) -> str | None:
+        attribution = order.get("affiliate_attribution")
+        if attribution is None:
+            return None
+        if not isinstance(attribution, dict) or set(attribution) != {
+                "affiliate_id", "source", "attributed_at"}:
+            raise AuditEventError(409, "INVALID_AFFILIATE_ATTRIBUTION")
+        try:
+            affiliate_id = str(uuid.UUID(str(attribution["affiliate_id"])))
+            attributed_at = datetime.fromisoformat(
+                str(attribution["attributed_at"]).replace("Z", "+00:00"))
+        except (ValueError, TypeError):
+            raise AuditEventError(409, "INVALID_AFFILIATE_ATTRIBUTION") from None
+        if (attribution.get("source") != "referral_link"
+                or attributed_at.tzinfo is None
+                or attributed_at > datetime.now(timezone.utc)):
+            raise AuditEventError(409, "INVALID_AFFILIATE_ATTRIBUTION")
+        return affiliate_id
+
     async def create(self, body: AffiliateCreate, actor_id: str):
         payload = body.model_dump(mode="json")
         key, operation_id, existing = await self.audit.reserve(
@@ -532,9 +593,11 @@ class AffiliateService:
         if existing is not None:
             return self.audit.replay(existing)
         try:
-            coupon = await self._valid_coupon(body.coupon_code)
+            coupon = await self._valid_coupon(body.coupon_code) if body.coupon_code else None
             affiliate = await self.store.create_affiliate({
-                "display_name": body.display_name, "coupon_code": coupon["code"],
+                "display_name": body.display_name,
+                "coupon_code": coupon["code"] if coupon else None,
+                "referral_slug": body.referral_slug,
                 "commission_rate": body.commission_rate.quantize(RATE),
                 "status": body.status})
             result = {"operation_id": operation_id, "verified": True,
@@ -562,12 +625,16 @@ class AffiliateService:
             entity_id=affiliate_id, reason=body.reason)
         if existing is not None:
             return self.audit.replay(existing)
-        changes = body.model_dump(exclude={"reason", "idempotency_key"}, exclude_none=True)
+        changes = body.model_dump(
+            exclude={"reason", "idempotency_key"}, exclude_unset=True)
         try:
-            if "coupon_code" in changes:
+            if changes.get("coupon_code") is not None:
                 changes["coupon_code"] = (await self._valid_coupon(changes["coupon_code"]))["code"]
             if "commission_rate" in changes:
                 changes["commission_rate"] = changes["commission_rate"].quantize(RATE)
+            merged = {**before, **changes}
+            if not merged.get("coupon_code") and not merged.get("referral_slug"):
+                raise AuditEventError(409, "AFFILIATE_ATTRIBUTION_METHOD_REQUIRED")
             after = await self.store.update_affiliate(affiliate_id, changes)
             if after is None:
                 raise AuditEventError(404, "AFFILIATE_NOT_FOUND")
@@ -598,11 +665,20 @@ class AffiliateService:
             return self.audit.replay(existing)
         try:
             order = await self.woo.affiliate_order(body.order_id)
-            if order.get("status") not in {"processing", "completed", "refunded"}:
+            eligible_statuses = {"processing", "completed", "refunded"}
+            if os.getenv("APP_ENV") == "staging":
+                eligible_statuses.add("on-hold")
+            if order.get("status") not in eligible_statuses:
                 raise AuditEventError(409, "ORDER_NOT_COMMISSION_ELIGIBLE")
-            codes = {str(code).casefold() for code in order.get("coupon_codes", [])}
-            if affiliate["coupon_code"].casefold() not in codes:
-                raise AuditEventError(409, "AFFILIATE_COUPON_NOT_USED")
+            referral_affiliate_id = self._referral_affiliate_id(order)
+            if referral_affiliate_id is not None:
+                if referral_affiliate_id != affiliate_id:
+                    raise AuditEventError(409, "AFFILIATE_ATTRIBUTION_MISMATCH")
+            else:
+                codes = {str(code).casefold() for code in order.get("coupon_codes", [])}
+                coupon = affiliate.get("coupon_code")
+                if not coupon or coupon.casefold() not in codes:
+                    raise AuditEventError(409, "AFFILIATE_COUPON_NOT_USED")
             refunds = order.get("refunds", {})
             rows = []
             rate = Decimal(str(affiliate["commission_rate"])).quantize(RATE)

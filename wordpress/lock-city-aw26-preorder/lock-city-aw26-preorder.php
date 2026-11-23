@@ -7,7 +7,6 @@
  * Requires Plugins: woocommerce
  */
 
-use Automattic\WooCommerce\StoreApi\Schemas\V1\CheckoutSchema;
 use Automattic\WooCommerce\StoreApi\Exceptions\RouteException;
 
 defined( 'ABSPATH' ) || exit;
@@ -264,40 +263,7 @@ add_action(
 	2
 );
 
-function lc_aw26_clean_extension_text( $value, int $limit ): string {
-	$value = is_string( $value ) ? sanitize_text_field( $value ) : '';
-	return strlen( $value ) <= $limit ? $value : '';
-}
-
-/** Register the only browser-supplied fields: attribution, never pricing. */
-add_action(
-	'woocommerce_blocks_loaded',
-	static function (): void {
-		if ( ! function_exists( 'woocommerce_store_api_register_endpoint_data' ) || ! class_exists( CheckoutSchema::class ) ) {
-			return;
-		}
-		woocommerce_store_api_register_endpoint_data(
-			array(
-				'endpoint'        => CheckoutSchema::IDENTIFIER,
-				'namespace'       => 'lock-city-preorder',
-				'data_callback'   => static function (): array {
-					return array();
-				},
-				'schema_callback' => static function (): array {
-					return array(
-						'affiliate_id'    => array( 'type' => 'string', 'maxLength' => 100 ),
-						'affiliate_code'  => array( 'type' => 'string', 'maxLength' => 100 ),
-						'referral_source' => array( 'type' => 'string', 'maxLength' => 500 ),
-						'attributed_at'   => array( 'type' => 'string', 'format' => 'date-time' ),
-					);
-				},
-				'schema_type'     => ARRAY_A,
-			)
-		);
-	}
-);
-
-/** Persist server-derived campaign data and sanitized attribution on the real order. */
+/** Persist server-derived campaign data on the real order. */
 add_action(
 	'woocommerce_store_api_checkout_update_order_from_request',
 	static function ( WC_Order $order, WP_REST_Request $request ): void {
@@ -344,25 +310,6 @@ add_action(
 		// explicit policy value so operational reads cannot confuse false with
 		// missing metadata.
 		$order->update_meta_data( 'lock_city_allow_cancellation', 'false' );
-
-		$extensions  = $request->get_param( 'extensions' );
-		$attribution = is_array( $extensions ) && isset( $extensions['lock-city-preorder'] )
-			&& is_array( $extensions['lock-city-preorder'] ) ? $extensions['lock-city-preorder'] : array();
-		$fields      = array(
-			'affiliate_id'    => array( 'limit' => 100, 'meta' => 'lock_city_affiliate_id' ),
-			'affiliate_code'  => array( 'limit' => 100, 'meta' => 'lock_city_affiliate_code' ),
-			'referral_source' => array( 'limit' => 500, 'meta' => 'lock_city_referral_source' ),
-			'attributed_at'   => array( 'limit' => 40, 'meta' => 'lock_city_attributed_at' ),
-		);
-		foreach ( $fields as $field => $definition ) {
-			$value = lc_aw26_clean_extension_text( $attribution[ $field ] ?? '', $definition['limit'] );
-			if ( 'attributed_at' === $field && '' !== $value && false === strtotime( $value ) ) {
-				$value = '';
-			}
-			if ( '' !== $value ) {
-				$order->update_meta_data( $definition['meta'], $value );
-			}
-		}
 	},
 	PHP_INT_MAX,
 	2

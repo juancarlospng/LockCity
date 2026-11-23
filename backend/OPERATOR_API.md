@@ -343,3 +343,21 @@ python -m mypy operator_api.py operator_auth.py operator_audit.py operator_order
 Tests use fake persistence and WooCommerce clients. They do not send a production
 PATCH. Product deletion, refunds, payments, bulk updates, and unnecessary PII are
 not implemented.
+
+## Affiliate V03 referral attribution
+
+Migration `007_affiliate_referrals_v03.sql` adds an optional, normalized
+`referral_slug` while keeping `coupon_code` as a nullable V02 fallback. The
+authenticated server-to-server route `GET /api/operator/v1/referrals/{slug}`
+returns only the active affiliate UUID and canonical slug.
+
+The storefront writes a signed, HttpOnly, first-party `lc_aff_ref` cookie for 30
+days. Checkout forwards only the signed token through the Woo Store API extension
+`lock-city-referral`; the WordPress bridge verifies the HMAC before persisting
+`_lock_city_affiliate_id`, `_lock_city_affiliate_source=referral_link`, and
+`_lock_city_affiliate_attributed_at`. `commission.sync` prefers those verified
+fields, then falls back to the existing zero-discount coupon attribution.
+
+`LOCK_CITY_AFFILIATE_REFERRAL_SECRET` is required in the storefront and WordPress
+staging environments. It must be the same 32+ character random secret in both,
+must remain server-side, and must not be exposed to the browser or Operator UI.

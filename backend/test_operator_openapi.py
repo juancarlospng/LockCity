@@ -38,7 +38,7 @@ def test_export_matches_routes_and_has_only_operator_endpoints():
         "getPrintfulSyncProducts", "getPrintfulSyncProduct", "getPrintfulMockupStyles",
         "createPrintfulMockupPlan", "createPrintfulMockupTask", "getPrintfulMockupTask",
         "getPrintfulCatalogVariantPrices", "getPrintfulCatalogProductPrices",
-        "getAffiliates", "getAffiliate", "createAffiliate", "updateAffiliate",
+        "getAffiliates", "getAffiliate", "createAffiliate", "updateAffiliate", "resolveReferral",
         "getAffiliateCommissions", "syncAffiliateCommissions", "getAffiliateSummary",
         "createAffiliateWithdrawal", "getAffiliateWithdrawals", "approveCommission",
         "reverseCommission", "getAffiliateAudit", "approveWithdrawal",

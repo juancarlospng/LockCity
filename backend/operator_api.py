@@ -76,6 +76,9 @@ ORDER_META_ALLOWLIST = frozenset({
     "lock_city_affiliate_code",
     "lock_city_referral_source",
     "lock_city_attributed_at",
+    "_lock_city_affiliate_id",
+    "_lock_city_affiliate_source",
+    "_lock_city_affiliate_attributed_at",
 })
 ORDER_NOTE_KEYWORDS = ("paypal", "payment", "printful", "pre-order", "preorder")
 
@@ -607,9 +610,22 @@ class WooClient:
                     Decimal(refunded.get(str(original_id), "0")) + amount, "f")
         codes = [item.get("code", "") for item in raw.get("coupon_lines", [])
                  if isinstance(item, dict) and isinstance(item.get("code"), str)]
+        referral_meta = {}
+        referral_keys = {
+            "_lock_city_affiliate_id": "affiliate_id",
+            "_lock_city_affiliate_source": "source",
+            "_lock_city_affiliate_attributed_at": "attributed_at",
+        }
+        for item in raw.get("meta_data", []):
+            if not isinstance(item, dict) or item.get("key") not in referral_keys:
+                continue
+            value = item.get("value")
+            if isinstance(value, str) and len(value) <= 100:
+                referral_meta[referral_keys[item["key"]]] = value
         return {"order_id": raw.get("id"), "status": raw.get("status", ""),
                 "currency": raw.get("currency", ""), "coupon_codes": codes,
-                "line_items": lines, "refunds": refunded}
+                "line_items": lines, "refunds": refunded,
+                "affiliate_attribution": referral_meta or None}
 
     async def get(self, product_id):
         raw, _ = await self.call("GET", f"products/{product_id}")
@@ -1748,6 +1764,20 @@ def create_router(
             return 200, {"items": await affiliate_store.list_affiliates(
                              page, size, status=status, coupon_code=coupon, search=search),
                          "page": page, "per_page": size}
+        return await dispatch(request, action)
+
+    @router.get("/referrals/{slug}")
+    async def referral(slug: str, request: Request):
+        async def action():
+            if affiliate_store is None:
+                raise OperatorError(503, "AFFILIATES_NOT_CONFIGURED")
+            if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", slug) \
+                    or not 2 <= len(slug) <= 80:
+                raise OperatorError(404, "REFERRAL_NOT_FOUND")
+            result = await affiliate_store.get_active_affiliate_by_slug(slug)
+            if result is None:
+                raise OperatorError(404, "REFERRAL_NOT_FOUND")
+            return 200, result
         return await dispatch(request, action)
 
     @router.get("/affiliates/{affiliate_id}")

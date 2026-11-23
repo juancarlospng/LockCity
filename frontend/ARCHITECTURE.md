@@ -105,6 +105,25 @@ All carry first-touch attribution metadata. Nothing loads until
 - Financially sensitive actions (payouts, refunds, pricing) require the
   `approvals` table — never automatic
 
+## Affiliate referral cookie
+
+`GET /r/{slug}` resolves an active affiliate through the authenticated Operator
+API, signs a minimal attribution token, stores it in the first-party HttpOnly
+cookie `lc_aff_ref`, and redirects only to an allowlisted internal path. The
+cookie lasts 30 days and uses last-touch only when another valid affiliate link
+is visited. Direct, Google, and ordinary site navigation leave it unchanged.
+
+The token contains only affiliate UUID, canonical slug, attribution timestamp,
+expiry, and format version. It contains no name, email, commission rate, or
+customer data. The server verifies it again at checkout and WooCommerce verifies
+the same HMAC before writing order metadata.
+
+This cookie is used to attribute sales and calculate affiliate compensation, not
+for cross-device identification or general analytics. Whether consent is legally
+required depends on jurisdiction and the site's exact disclosures; update the
+Privacy and Cookie Policies before Production rollout and obtain jurisdiction-
+specific legal review rather than treating this technical note as legal advice.
+
 ## Asset pipeline (future)
 
 Real campaign/product photography replaces the procedural `Media` graphic.
