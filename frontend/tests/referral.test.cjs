@@ -83,3 +83,10 @@ test('route contract sets a secure HttpOnly SameSite cookie and invalid slugs do
   assert.match(route, /if \(!slug\).*404/);
   assert.doesNotMatch(route, /cookies\.delete|response\.cookies\.delete/);
 });
+
+test('Operator referral resolution preserves application auth and supports Preview protection', () => {
+  const operator = readFileSync(join(__dirname, '../lib/referral-operator.ts'), 'utf8');
+  assert.match(operator, /Authorization:\s*`Bearer \$\{token\}`/);
+  assert.match(operator, /OPERATOR_PROTECTION_BYPASS_SECRET/);
+  assert.match(operator, /x-vercel-protection-bypass/);
+});

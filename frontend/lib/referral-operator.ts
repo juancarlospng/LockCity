@@ -11,6 +11,7 @@ export async function resolveOperatorReferral(value: string): Promise<ResolvedRe
   if (!slug) return undefined;
   const base = process.env.OPERATOR_API_URL?.trim();
   const token = process.env.OPERATOR_API_TOKEN?.trim();
+  const protectionBypass = process.env.OPERATOR_PROTECTION_BYPASS_SECRET?.trim();
   if (!base || !token || token.length < 32) throw new Error("Referral resolution is not configured.");
   let origin: string;
   try {
@@ -18,8 +19,10 @@ export async function resolveOperatorReferral(value: string): Promise<ResolvedRe
     if (parsed.protocol !== "https:" || parsed.username || parsed.password || parsed.search || parsed.hash) throw new Error();
     origin = parsed.origin;
   } catch { throw new Error("Referral resolution is not configured."); }
+  const headers: Record<string, string> = { Authorization: `Bearer ${token}` };
+  if (protectionBypass) headers["x-vercel-protection-bypass"] = protectionBypass;
   const response = await fetch(`${origin}/api/operator/v1/referrals/${encodeURIComponent(slug)}`, {
-    headers: { Authorization: `Bearer ${token}` },
+    headers,
     cache: "no-store",
     signal: AbortSignal.timeout(10000),
   });
