@@ -80,6 +80,17 @@ test('AW26 is fully registered for QA and blocked products stay absent', () => {
   assert.deepEqual(m.activeDropProducts(all).map((item) => item.wooProductId), m.AW26_PRODUCT_IDS);
 });
 
+test('AW26 product routes use the canonical slugs emitted by the restored catalog', () => {
+  const m = merchandising();
+  assert.equal(m.AW26_PRODUCT_ID_BY_SLUG['lc-code-quarter-zip-sweatshirt'], 3823);
+  assert.equal(m.AW26_PRODUCT_ID_BY_SLUG['lc-code-oversized-hoodie'], 3854);
+  assert.equal(m.AW26_PRODUCT_ID_BY_SLUG['lock-city-mascot-youth-hoodie'], 3950);
+  assert.equal(m.AW26_PRODUCT_ID_BY_SLUG['lc-code-athletic-shorts'], 3996);
+  assert.equal(m.AW26_PRODUCT_ID_BY_SLUG['lockmark-athletic-shorts'], 4084);
+  assert.equal(m.AW26_PRODUCT_ID_BY_SLUG['lockmark-fleece-sweatpants'], 4143);
+  assert.equal(Object.keys(m.AW26_PRODUCT_ID_BY_SLUG).length, 17);
+});
+
 test('related products stay within the public merchandising rules', () => {
   const m = merchandising();
   const all = [...m.PUBLIC_STORE_PRODUCT_IDS, ...m.LEGACY_PRODUCT_IDS].map(product);

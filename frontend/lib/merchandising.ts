@@ -13,23 +13,23 @@ export const AW26_BLOCKED_PRODUCT_IDS: Readonly<Record<number, string>> = {
   3923: "BLOCKED_PENDING_PRINTFUL_CORRECTION",
 };
 export const AW26_PRODUCT_ID_BY_SLUG: Readonly<Record<string, number>> = {
-  "lane-seven-ls14014-premium-1-4-zip-sweatshirt": 3823,
-  "oversized-heavyweight-hoodie": 3854,
+  "lc-code-quarter-zip-sweatshirt": 3823,
+  "lc-code-oversized-hoodie": 3854,
   "lockmark-ribbed-beanie": 3915,
   "lockmark-luxe-bra": 3932,
   "lockmark-fleece-shorts": 3941,
-  "lock-city-mascot-kid-hoodie": 3950,
+  "lock-city-mascot-youth-hoodie": 3950,
   "lockmark-embroidered-socks": 3973,
   "lockmark-t-shirt": 3979,
-  "lockmark-athletic-shorts": 3996,
+  "lc-code-athletic-shorts": 3996,
   "dreamers-crest-sweater": 4005,
   "lockmark-sport-shirt": 4022,
   "lc-code-corduroy-cap": 4040,
   "lockmark-windbreaker": 4048,
   "lc-ice-day-sweatshirt": 4067,
-  "lockmark-athletic-shorts-2": 4084,
+  "lockmark-athletic-shorts": 4084,
   "lockmark-corduroy-cap": 4093,
-  "unisex-fleece-sweatpants": 4143,
+  "lockmark-fleece-sweatpants": 4143,
 };
 
 // Vercel is the current QA storefront. WooCommerce products remain draft and
