@@ -8,7 +8,8 @@ from fastapi import FastAPI
 from operator_api import (AW26_ACTIVE_WOO_PRODUCT_IDS,
                           AW26_CATEGORY_POLICY_BY_TEMPLATE_ID,
                           AW26_MERCHANDISING_WRITE_PRODUCT_IDS,
-                          AW26_WOO_PRODUCT_IDS, OperatorError, WooClient,
+                          AW26_STAGING_WOO_PRODUCT_ID_MAP, AW26_WOO_PRODUCT_IDS,
+                          OperatorError, WooClient,
                           aw26_commercial_version, create_router, digest,
                           order_view, preorder_status_view, product_view)
 
@@ -632,6 +633,57 @@ def test_aw26_catalog_read_transport_is_unchanged(monkeypatch):
     assert calls[0][0] == "products"
     assert calls[0][1]["include"] == "3823"
     assert all(timeout is None and stage is None for _path, _params, timeout, stage in calls)
+
+
+def test_aw26_staging_catalog_translates_parent_ids_without_rewriting_variations(monkeypatch):
+    monkeypatch.setenv("APP_ENV", "staging")
+    product = copy.deepcopy(Aw26Woo().product)
+    variations = copy.deepcopy(product.pop("variations"))
+    product["id"] = AW26_STAGING_WOO_PRODUCT_ID_MAP[3823]
+    product["variations"] = [item["id"] for item in variations]
+    calls = []
+
+    async def call(_method, path, params=None, payload=None, not_found=None,
+                   timeout=None, stage=None):
+        calls.append((path, params))
+        if path == "products":
+            return [product], {}
+        if path == f"products/{product['id']}/variations":
+            return variations, {"X-WP-TotalPages": "1"}
+        raise AssertionError(path)
+
+    client = WooClient()
+    monkeypatch.setattr(client, "call", call)
+    result = asyncio.run(client.get_aw26_catalog([3823]))[0]
+
+    assert calls[0][1]["include"] == str(product["id"])
+    assert result["id"] == 3823
+    assert result["woo_product_id"] == product["id"]
+    assert result["variation_ids"] == [401, 402]
+
+
+def test_aw26_staging_single_read_uses_staging_parent_and_public_identity(monkeypatch):
+    monkeypatch.setenv("APP_ENV", "staging")
+    product = copy.deepcopy(Aw26Woo().product)
+    variations = copy.deepcopy(product.pop("variations"))
+    product["id"] = AW26_STAGING_WOO_PRODUCT_ID_MAP[3823]
+    product["variations"] = [item["id"] for item in variations]
+
+    async def call(_method, path, params=None, payload=None, not_found=None,
+                   timeout=None, stage=None):
+        if path == "products":
+            assert params["include"] == str(product["id"])
+            return [product], {}
+        if path == f"products/{product['id']}/variations":
+            return variations, {"X-WP-TotalPages": "1"}
+        raise AssertionError(path)
+
+    client = WooClient()
+    monkeypatch.setattr(client, "call", call)
+    result = asyncio.run(client.get_aw26(3823))
+
+    assert result["id"] == 3823
+    assert result["woo_product_id"] == product["id"]
 
 
 def test_aw26_category_bootstrap_is_authenticated_flagged_and_idempotent(aw26_setup, monkeypatch):

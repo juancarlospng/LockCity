@@ -165,8 +165,9 @@ export function buildAddItemPayload(product: Product, variant: ProductVariant): 
       }),
     };
   }
-  if (!product.wooProductId) throw new CartApiError("This product has no WooCommerce ID.");
-  return { id: product.wooProductId, quantity: 1 };
+  const cartProductId = product.wooCartProductId ?? product.wooProductId;
+  if (!cartProductId) throw new CartApiError("This product has no WooCommerce ID.");
+  return { id: cartProductId, quantity: 1 };
 }
 
 function readableError(payload: unknown, fallback: string): { message: string; code?: string } {

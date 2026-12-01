@@ -78,6 +78,10 @@ test('simple products send product ID; variable products send exact variation ID
     { attribute: 'pa_color', value: 'navy' }, { attribute: 'Size', value: '5XL' },
   ] });
   assert.deepEqual(buildAddItemPayload({ wooProductId: 3704, type: 'simple' }, {}), { id: 3704, quantity: 1 });
+  assert.deepEqual(
+    buildAddItemPayload({ wooProductId: 3915, wooCartProductId: 3901, type: 'simple' }, {}),
+    { id: 3901, quantity: 1 },
+  );
 });
 
 test('client uses the cart operations and keeps server responses authoritative', async () => {

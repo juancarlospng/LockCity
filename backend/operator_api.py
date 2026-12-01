@@ -51,6 +51,25 @@ AW26_WOO_PRODUCT_IDS = frozenset({
 })
 AW26_ACTIVE_WOO_PRODUCT_IDS = AW26_WOO_PRODUCT_IDS - {3923, 4102}
 AW26_MERCHANDISING_WRITE_PRODUCT_IDS = AW26_ACTIVE_WOO_PRODUCT_IDS
+# The isolated staging catalog was restored from the production export. Woo
+# assigned new parent IDs during import, while the storefront contract must
+# continue to expose the stable production IDs used by merchandising/routes.
+# This translation is read-only and is applied only when APP_ENV=staging.
+AW26_STAGING_WOO_PRODUCT_ID_MAP = {
+    3823: 3868, 3854: 3875, 3915: 3901, 3932: 3902,
+    3941: 3903, 3950: 3906, 3973: 3907, 3979: 3908,
+    3996: 3884, 4005: 3909, 4022: 3910, 4040: 3913,
+    4048: 3892, 4067: 3914, 4084: 3895, 4093: 3917,
+    4143: 3899,
+}
+
+
+def aw26_upstream_product_id(product_id):
+    if os.getenv("APP_ENV") == "staging":
+        return AW26_STAGING_WOO_PRODUCT_ID_MAP.get(product_id, product_id)
+    return product_id
+
+
 AW26_CATEGORY_DEFINITIONS = (
     {"name": "Accessories", "slug": "accessories", "parent": 0},
     {"name": "AW26", "slug": "aw26", "parent": 0},
@@ -638,9 +657,10 @@ class WooClient:
         await self.call("PUT", f"products/{product_id}", payload={"name": name})
 
     async def get_aw26(self, product_id):
+        upstream_product_id = aw26_upstream_product_id(product_id)
         raw_products, _ = await self.call(
             "GET", "products", params={
-                "context": "edit", "include": str(product_id),
+                "context": "edit", "include": str(upstream_product_id),
                 "orderby": "include", "per_page": 2,
             }, timeout=AW26_SINGLE_WOO_TIMEOUT, stage="product")
         if not isinstance(raw_products, list):
@@ -649,7 +669,7 @@ class WooClient:
             raise OperatorError(404, "PRODUCT_NOT_FOUND")
         matching = [
             item for item in raw_products
-            if isinstance(item, dict) and item.get("id") == product_id
+            if isinstance(item, dict) and item.get("id") == upstream_product_id
         ]
         if len(raw_products) != 1 or len(matching) != 1:
             raise OperatorError(502, "INVALID_UPSTREAM_RESPONSE")
@@ -658,7 +678,7 @@ class WooClient:
         page = 1
         while True:
             batch, headers = await self.call(
-                "GET", f"products/{product_id}/variations",
+                "GET", f"products/{upstream_product_id}/variations",
                 params={"context": "edit", "page": page, "per_page": 100},
                 timeout=AW26_SINGLE_WOO_TIMEOUT, stage="variations")
             if not isinstance(batch, list):
@@ -672,30 +692,38 @@ class WooClient:
                 break
             page += 1
         view = aw26_product_view(raw, variations)
-        if view["id"] != product_id:
+        if view["id"] != upstream_product_id:
             raise OperatorError(502, "INVALID_UPSTREAM_RESPONSE")
+        view["woo_product_id"] = upstream_product_id
+        view["id"] = product_id
         return view
 
     async def get_aw26_catalog(self, product_ids):
         """Read hidden AW26 parents once and fetch variations with bounded concurrency."""
         ids = tuple(product_ids)
+        upstream_by_id = {item: aw26_upstream_product_id(item) for item in ids}
+        public_by_upstream = {value: key for key, value in upstream_by_id.items()}
+        upstream_ids = tuple(upstream_by_id[item] for item in ids)
+        if len(public_by_upstream) != len(ids):
+            raise OperatorError(500, "INVALID_AW26_STAGING_MAPPING")
         raw_products, _ = await self.call("GET", "products", params={
-            "context": "edit", "include": ",".join(str(item) for item in ids),
+            "context": "edit", "include": ",".join(str(item) for item in upstream_ids),
             "orderby": "include", "per_page": 100,
         })
         if not isinstance(raw_products, list):
             raise OperatorError(502, "INVALID_UPSTREAM_RESPONSE")
         by_id = {item.get("id"): item for item in raw_products if isinstance(item, dict)}
-        if len(by_id) != len(ids) or any(item not in by_id for item in ids):
+        if len(by_id) != len(ids) or any(item not in by_id for item in upstream_ids):
             raise OperatorError(502, "INCOMPLETE_AW26_CATALOG")
         semaphore = asyncio.Semaphore(4)
 
         async def read_product(product_id):
+            upstream_product_id = upstream_by_id[product_id]
             async with semaphore:
                 variations, page = [], 1
                 while True:
                     batch, headers = await self.call(
-                        "GET", f"products/{product_id}/variations",
+                        "GET", f"products/{upstream_product_id}/variations",
                         params={"context": "edit", "page": page, "per_page": 100})
                     if not isinstance(batch, list):
                         raise OperatorError(502, "INVALID_UPSTREAM_RESPONSE")
@@ -707,7 +735,10 @@ class WooClient:
                     if page >= total_pages:
                         break
                     page += 1
-                return aw26_product_view(by_id[product_id], variations)
+                view = aw26_product_view(by_id[upstream_product_id], variations)
+                view["woo_product_id"] = upstream_product_id
+                view["id"] = product_id
+                return view
 
         return await asyncio.gather(*(read_product(product_id) for product_id in ids))
 

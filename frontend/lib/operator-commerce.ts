@@ -38,6 +38,7 @@ interface OperatorVariation {
 
 interface OperatorProduct {
   id?: number;
+  woo_product_id?: number;
   name?: string;
   slug?: string;
   status?: string;
@@ -320,6 +321,7 @@ export function mapOperatorProduct(raw: OperatorProduct, options: { now?: Date }
   return {
     id: `woo-${raw.id}`,
     wooProductId: raw.id,
+    wooCartProductId: Number.isInteger(raw.woo_product_id) ? raw.woo_product_id : raw.id,
     type: raw.type,
     name: raw.name,
     slug: raw.slug,

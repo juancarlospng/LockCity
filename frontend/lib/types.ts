@@ -108,6 +108,8 @@ export interface Product {
   images: string[]; // real photography URLs; empty until assets exist
   sku?: string;
   wooProductId?: number;
+  /** Actual Woo parent ID when an isolated staging import remaps public IDs. */
+  wooCartProductId?: number;
   printfulProductId?: string;
   previewOnly?: boolean;
   variants: ProductVariant[];

@@ -55,8 +55,9 @@ const hiddenProduct = (extra = {}) => ({
 });
 
 test('maps hidden AW26 products for read-only QA without making them purchasable', () => {
-  const product = mapOperatorProduct(hiddenProduct());
+  const product = mapOperatorProduct(hiddenProduct({ woo_product_id: 3868 }));
   assert.equal(product.wooProductId, 3823);
+  assert.equal(product.wooCartProductId, 3868);
   assert.equal(product.previewOnly, true);
   assert.equal(product.price, 78);
   assert.equal(product.currency, 'USD');
@@ -64,6 +65,11 @@ test('maps hidden AW26 products for read-only QA without making them purchasable
   assert.equal(product.variants.every((variant) => variant.availability.is_purchasable === false), true);
   assert.equal(product.images[0].startsWith('/store/media?src='), true);
   assert.deepEqual(product.attributes.map((attribute) => attribute.name), ['Color', 'Size']);
+});
+
+test('defaults the cart parent ID to the stable public ID outside remapped staging', () => {
+  const product = mapOperatorProduct(hiddenProduct());
+  assert.equal(product.wooCartProductId, 3823);
 });
 
 test('published AW26 becomes standard retail after the preorder window at the Woo price', () => {
