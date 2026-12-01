@@ -10,6 +10,7 @@ import { Footer } from "@/components/Footer";
 import { CartDrawer } from "@/components/CartDrawer";
 import { Cursor } from "@/components/Cursor";
 import { AnalyticsRouteTracker } from "@/components/AnalyticsRouteTracker";
+import { MarketingConsent } from "@/components/MarketingConsent";
 import { absoluteUrl, publicRobots, SITE_DESCRIPTION, SITE_NAME, siteUrl } from "@/lib/seo";
 import "./globals.css";
 
@@ -30,6 +31,10 @@ export const metadata: Metadata = {
   applicationName: SITE_NAME,
   title: { default: SITE_NAME, template: `%s | ${SITE_NAME}` },
   description: SITE_DESCRIPTION,
+  icons: {
+    icon: [{ url: "/favicon.ico", type: "image/svg+xml" }],
+    shortcut: "/favicon.ico",
+  },
   alternates: { canonical: absoluteUrl("/") },
   robots: publicRobots(),
   openGraph: {
@@ -56,6 +61,7 @@ export const viewport: Viewport = {
 // dataLayer before GTM starts processing; update them from a consent UI
 // when one exists.
 const gtmId = process.env.NEXT_PUBLIC_GTM_ID;
+const metaPixelId = process.env.NEXT_PUBLIC_META_PIXEL_ID;
 const consentDefault = JSON.stringify([
   "consent",
   "default",
@@ -83,11 +89,12 @@ export default function RootLayout({
       ) : null}
       <body className="grain overflow-x-clip bg-bg text-bone antialiased">
         <CartProvider>
-          {gtmId ? (
+          {gtmId || metaPixelId ? (
             <Suspense fallback={null}>
               <AnalyticsRouteTracker />
             </Suspense>
           ) : null}
+          <MarketingConsent metaPixelId={metaPixelId} />
           <a
             href="#main"
             className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-[120] focus:bg-bone focus:px-4 focus:py-2 focus:text-xs focus:uppercase focus:tracking-[0.2em] focus:text-bg"

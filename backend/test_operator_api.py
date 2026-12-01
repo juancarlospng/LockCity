@@ -503,8 +503,8 @@ def test_aw26_detailed_read_is_authenticated_and_allowlisted(aw26_setup):
         3996, 4005, 4022, 4040, 4048, 4067, 4084, 4093, 4102, 4143,
     })
     assert len(AW26_WOO_PRODUCT_IDS) == 19
-    assert AW26_ACTIVE_WOO_PRODUCT_IDS == AW26_WOO_PRODUCT_IDS - {4102}
-    assert len(AW26_ACTIVE_WOO_PRODUCT_IDS) == 18
+    assert AW26_ACTIVE_WOO_PRODUCT_IDS == AW26_WOO_PRODUCT_IDS - {3923, 4102}
+    assert len(AW26_ACTIVE_WOO_PRODUCT_IDS) == 17
     assert AW26_MERCHANDISING_WRITE_PRODUCT_IDS == AW26_ACTIVE_WOO_PRODUCT_IDS
     assert len(AW26_CATEGORY_POLICY_BY_TEMPLATE_ID) == 17
     assert request(aw26_setup, "GET", "/aw26/products/3823", headers={}).status_code == 401

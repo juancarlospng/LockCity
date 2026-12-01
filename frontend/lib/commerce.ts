@@ -22,10 +22,17 @@ export const commerce = {
     return [...byId.values()].map(catalogSummary);
   },
   async getProductBySlug(slug: string) {
+    // Hidden AW26 products can still resolve through the public Store API, but
+    // that response contains stale gallery entries no longer present in Woo.
+    // Resolve known AW26 slugs through Operator first so the verified gallery
+    // filter remains authoritative on product pages as well as catalog cards.
+    if (AW26_VISIBLE) {
+      const aw26Product = await getOperatorProductBySlug(slug);
+      if (aw26Product) return aw26Product;
+    }
     const product = await adapter.getProductBySlug(slug);
     if (product) return applyProductContent(product);
-    if (!AW26_VISIBLE) return undefined;
-    return getOperatorProductBySlug(slug);
+    return undefined;
   },
   async getRelatedProducts(product: Product) {
     const ids = relatedStoreProductIds(product);

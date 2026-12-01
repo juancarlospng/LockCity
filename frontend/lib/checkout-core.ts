@@ -314,26 +314,10 @@ export class WooCheckoutClient {
   }
 
   async getCountries(): Promise<WooCountry[]> {
-    let raw: unknown;
-    try { raw = await this.request("GET", "/store/data/countries"); }
-    catch (error) {
-      if (error instanceof CartApiError && error.status === 404) return fallbackCountries();
-      throw error;
-    }
-    if (!Array.isArray(raw)) throw new CartApiError("WooCommerce returned invalid country data.");
-    return raw.flatMap((entry): WooCountry[] => {
-      const country = record(entry);
-      const code = text(country.code).toUpperCase();
-      const name = text(country.name);
-      if (!/^[A-Z]{2}$/.test(code) || !name) return [];
-      const states = Array.isArray(country.states) ? country.states.flatMap((item): { code: string; name: string }[] => {
-        const state = record(item);
-        const stateCode = text(state.code);
-        const stateName = text(state.name);
-        return stateCode && stateName ? [{ code: stateCode, name: stateName }] : [];
-      }) : [];
-      return [{ code, name, states }];
-    });
+    // Woo Store API has no stable public countries route in this installation.
+    // Country names are presentation-only; Woo remains authoritative for
+    // address validation, serviceability, taxes and shipping rates.
+    return fallbackCountries();
   }
 
   async updateCustomer(payload: CheckoutCustomerPayload): Promise<CheckoutSnapshot> {

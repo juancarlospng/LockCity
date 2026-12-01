@@ -21,6 +21,29 @@ test('global metadata uses the configured origin and title template', () => {
   assert.match(layout, /metadataBase: siteUrl\(\)/);
   assert.match(layout, /template: `%s \| \$\{SITE_NAME\}`/);
   assert.match(layout, /robots: publicRobots\(\)/);
+  assert.match(layout, /url: "\/favicon\.ico"/);
+});
+
+test('security headers harden every route while CSP remains report-only', () => {
+  const config = read('next.config.mjs');
+  assert.match(config, /Content-Security-Policy-Report-Only/);
+  assert.doesNotMatch(config, /key: "Content-Security-Policy"/);
+  assert.match(config, /frame-ancestors 'none'/);
+  assert.match(config, /X-Frame-Options.*DENY/s);
+  assert.match(config, /X-Content-Type-Options.*nosniff/s);
+  assert.match(config, /Referrer-Policy.*strict-origin-when-cross-origin/s);
+  assert.match(config, /Permissions-Policy/);
+  assert.match(config, /Strict-Transport-Security.*max-age=63072000; includeSubDomains; preload/s);
+  for (const integration of ['paypal.com', 'paypalobjects.com', 'connect.facebook.net', 'googletagmanager.com']) {
+    assert.match(config, new RegExp(integration.replaceAll('.', '\\.')));
+  }
+});
+
+test('favicon route reuses the current Lock City dot and wordmark initials', () => {
+  const icon = read('app/favicon.ico/route.ts');
+  assert.match(icon, /aria-label="Lock City"/);
+  assert.match(icon, /Content-Type": "image\/svg\+xml/);
+  assert.match(icon, /circle/);
 });
 
 test('transactional and confirmation pages are explicitly noindex', () => {
@@ -74,4 +97,30 @@ test('product and store structured data use real mapped fields without review cl
   assert.match(productPage, /productStructuredData\(product\)/);
   assert.match(productPage, /productBreadcrumbData\(product\)/);
   assert.match(home, /onlineStoreStructuredData\(\)/);
+});
+
+test('marketing tracking is consent-gated and uses the official Meta Pixel contract', () => {
+  const layout = read('app/layout.tsx');
+  const consent = read('components/MarketingConsent.tsx');
+  const consentState = read('lib/marketing-consent.ts');
+  const analytics = read('lib/analytics.ts');
+  const env = read('.env.example');
+
+  assert.match(layout, /NEXT_PUBLIC_META_PIXEL_ID/);
+  assert.match(layout, /<MarketingConsent metaPixelId=\{metaPixelId\}/);
+  assert.match(layout, /gtmId \|\| metaPixelId/);
+  assert.match(consent, /Only necessary/);
+  assert.match(consent, /Accept cookies/);
+  assert.match(consent, /\/privacy/);
+  assert.match(consent, /connect\.facebook\.net\/en_US\/fbevents\.js/);
+  assert.match(consent, /window\.fbq\("consent", "grant"\)/);
+  assert.match(consent, /window\.fbq\?\.\("consent", "revoke"\)/);
+  assert.match(consentState, /lc_cookie_consent_v1/);
+  assert.match(consentState, /SameSite=Lax; Secure/);
+  assert.match(consentState, /\["_fbp", "_fbc"\]/);
+  assert.match(analytics, /page_view: "PageView"/);
+  assert.match(analytics, /view_item: "ViewContent"/);
+  assert.match(analytics, /add_to_cart: "AddToCart"/);
+  assert.match(analytics, /currency: "USD"/);
+  assert.match(env, /^NEXT_PUBLIC_META_PIXEL_ID=$/m);
 });

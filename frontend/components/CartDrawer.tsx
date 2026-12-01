@@ -11,7 +11,8 @@ import { Media } from "./Media";
 export function CartDrawer() {
   const {
     items, isOpen, closeCart, setQty, removeItem, clearCart,
-    subtotal, total, currency, isLoading, isMutating, error,
+    subtotal, discount, shipping, totalTax, needsShipping, hasCalculatedShipping,
+    total, currency, isLoading, isMutating, error,
   } = useCart();
 
   const update = async (operation: () => Promise<void>) => {
@@ -101,13 +102,39 @@ export function CartDrawer() {
 
             {items.length > 0 && (
               <div className="border-t border-graphite px-6 py-6">
-                <div className="flex items-center justify-between text-xs uppercase tracking-[0.2em]">
-                  <span className="text-steel">Subtotal</span>
-                  <span data-testid="cart-subtotal" className="text-bone">{formatPrice(subtotal, currency)}</span>
+                <div className="space-y-3 border-b border-graphite pb-4 text-xs uppercase tracking-[0.2em]">
+                  <div className="flex items-center justify-between">
+                    <span className="text-steel">Subtotal</span>
+                    <span data-testid="cart-subtotal" className="text-bone">{formatPrice(subtotal, currency)}</span>
+                  </div>
+                  {discount > 0 ? (
+                    <div className="flex items-center justify-between">
+                      <span className="text-steel">Discounts</span>
+                      <span data-testid="cart-discount" className="text-bone">−{formatPrice(discount, currency)}</span>
+                    </div>
+                  ) : null}
+                  <div className="flex items-start justify-between gap-6">
+                    <span className="text-steel">Shipping</span>
+                    {needsShipping && !hasCalculatedShipping ? (
+                      <span data-testid="cart-shipping-pending" className="max-w-[190px] text-right text-[10px] normal-case tracking-normal text-steel">
+                        Calculated after entering your delivery address
+                      </span>
+                    ) : (
+                      <span data-testid="cart-shipping" className="text-bone">
+                        {needsShipping ? formatPrice(shipping, currency) : "Not required"}
+                      </span>
+                    )}
+                  </div>
+                  {totalTax > 0 ? (
+                    <div className="flex items-center justify-between">
+                      <span className="text-steel">Taxes</span>
+                      <span data-testid="cart-tax" className="text-bone">{formatPrice(totalTax, currency)}</span>
+                    </div>
+                  ) : null}
                 </div>
-                <div className="mt-3 flex items-center justify-between text-xs uppercase tracking-[0.2em]">
-                  <span className="text-steel">Total</span>
-                  <span data-testid="cart-total" className="text-bone">{formatPrice(total, currency)}</span>
+                <div className="mt-4 flex items-center justify-between uppercase">
+                  <span className="text-[11px] tracking-[0.24em] text-steel">Total</span>
+                  <span data-testid="cart-total" className="font-display text-xl tracking-wide text-bone">{formatPrice(total, currency)}</span>
                 </div>
                 <Link href="/checkout" onClick={closeCart} data-testid="cart-checkout-link"
                   className="mt-5 block w-full border border-bone py-4 text-center text-[10px] uppercase tracking-[0.25em] text-bone transition-colors hover:bg-bone hover:text-bg">

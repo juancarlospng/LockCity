@@ -16,7 +16,12 @@ const { CartApiError, CartRequestEpoch, WooCartClient, buildAddItemPayload, cart
 
 const rawCart = (items = []) => ({
   items, items_count: items.reduce((sum, entry) => sum + entry.quantity, 0),
-  totals: { total_items: '12000', total_price: '12000', currency_code: 'USD', currency_minor_unit: 2 },
+  needs_shipping: items.length > 0, has_calculated_shipping: items.length > 0,
+  totals: {
+    total_items: '11000', total_items_tax: '200', total_discount: '1000',
+    total_shipping: '800', total_shipping_tax: '100', total_tax: '300',
+    total_price: '12100', currency_code: 'USD', currency_minor_unit: 2,
+  },
 });
 const item = (extra = {}) => ({
   key: 'cart-key', id: 3651, quantity: 2, type: 'variation', name: 'L1 Polo', sku: 'POLO-NAVY-5XL',
@@ -32,7 +37,14 @@ test('maps WooCommerce keys, variation IDs, attributes, images and totals withou
   const cart = mapCart(rawCart([item()]));
   assert.equal(cart.count, 2);
   assert.equal(cart.subtotal, 120);
-  assert.equal(cart.total, 120);
+  assert.equal(cart.discount, 10);
+  assert.equal(cart.shipping, 8);
+  assert.equal(cart.itemTax, 2);
+  assert.equal(cart.shippingTax, 1);
+  assert.equal(cart.totalTax, 3);
+  assert.equal(cart.needsShipping, true);
+  assert.equal(cart.hasCalculatedShipping, true);
+  assert.equal(cart.total, 121);
   assert.deepEqual(cart.items[0], {
     key: 'cart-key', id: 3651, productId: undefined, variationId: 3651, type: 'variation', qty: 2,
     quantityLimits: { minimum: 1, maximum: 5, multipleOf: 1, editable: true },
@@ -41,6 +53,16 @@ test('maps WooCommerce keys, variation IDs, attributes, images and totals withou
     attributes: [{ name: 'Color', value: 'Navy' }, { name: 'Size', value: '5XL' }],
     size: '5XL', color: 'Navy', image: '/store/media?src=https%3A%2F%2Fstore.test%2Fwp-content%2Fuploads%2Fpolo.jpg',
   });
+});
+
+test('keeps shipping pending instead of presenting a hidden zero charge', () => {
+  const raw = rawCart([item()]);
+  raw.has_calculated_shipping = false;
+  raw.totals.total_shipping = '0';
+  const cart = mapCart(raw);
+  assert.equal(cart.needsShipping, true);
+  assert.equal(cart.hasCalculatedShipping, false);
+  assert.equal(cart.shipping, 0);
 });
 
 test('simple products send product ID; variable products send exact variation ID and attributes', () => {

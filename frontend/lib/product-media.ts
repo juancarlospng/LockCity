@@ -25,6 +25,52 @@ function mediaToken(value: string): string {
     .replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
 }
 
+type MediaEntry = {
+  src: string;
+  index: number;
+  source?: ProductImage;
+};
+
+function sourceIdentity(entry: MediaEntry): string {
+  const raw = entry.source?.src || entry.src;
+  try {
+    const url = new URL(raw, "https://storefront.invalid");
+    url.hash = "";
+    url.search = "";
+    return `${url.host}${url.pathname}`.toLowerCase();
+  } catch {
+    return raw.toLowerCase();
+  }
+}
+
+function uniqueMediaEntries(product: Pick<Product, "images" | "sourceImages">): MediaEntry[] {
+  const seen = new Set<string>();
+  return product.images.flatMap((src, index) => {
+    const entry = { src, index, source: product.sourceImages[index] };
+    const identity = sourceIdentity(entry);
+    if (seen.has(identity)) return [];
+    seen.add(identity);
+    return [entry];
+  });
+}
+
+function mediaView(source?: ProductImage): "front" | "back" | "other" {
+  const text = sourceText(source);
+  if (/\bback\b|\brear\b/i.test(text)) return "back";
+  if (/\bfront\b/i.test(text)) return "front";
+  return "other";
+}
+
+function orderedEntries(entries: MediaEntry[]): MediaEntry[] {
+  const scored = [...entries].sort((a, b) => (
+    productImageScore(b.source, b.index) - productImageScore(a.source, a.index) || a.index - b.index
+  ));
+  const front = scored.find((entry) => mediaView(entry.source) === "front");
+  const back = scored.find((entry) => mediaView(entry.source) === "back");
+  if (!front || !back) return scored;
+  return [front, back, ...scored.filter((entry) => entry !== front && entry !== back)];
+}
+
 export function shouldPrioritizeVariantImage(source?: ProductImage): boolean {
   const text = sourceText(source);
   return !/\bback\b|\brear\b|flat[ -]?lay|print[ -]?file|design[ -]?file|template/i.test(text);
@@ -39,26 +85,22 @@ export function productImageScore(source: ProductImage | undefined, index: numbe
 }
 
 export function orderedProductImages(product: Pick<Product, "images" | "sourceImages">): string[] {
-  return product.images
-    .map((src, index) => ({ src, index, score: productImageScore(product.sourceImages[index], index) }))
-    .sort((a, b) => b.score - a.score || a.index - b.index)
-    .map(({ src }) => src);
+  return orderedEntries(uniqueMediaEntries(product)).map(({ src }) => src);
 }
 
 export function productImagesForColor(
   product: Pick<Product, "images" | "sourceImages">,
   color?: string,
 ): string[] {
-  const ordered = product.images
-    .map((src, index) => ({ src, index, source: product.sourceImages[index] }))
-    .sort((a, b) => productImageScore(b.source, b.index) - productImageScore(a.source, a.index) || a.index - b.index);
+  const ordered = orderedEntries(uniqueMediaEntries(product));
   const colorToken = color ? mediaToken(color) : "";
   if (!colorToken) return ordered.map(({ src }) => src);
 
-  const matching = ordered.filter(({ source }) => mediaToken(sourceText(source)).includes(colorToken));
+  const matching = orderedEntries(ordered.filter(({ source }) => mediaToken(sourceText(source)).includes(colorToken)));
   if (matching.length === 0) return ordered.map(({ src }) => src);
-  const matchingSources = new Set(matching.map(({ src }) => src));
-  return [...matching, ...ordered.filter(({ src }) => !matchingSources.has(src))].map(({ src }) => src);
+  const matchingSources = new Set(matching.map(sourceIdentity));
+  return [...matching, ...ordered.filter((entry) => !matchingSources.has(sourceIdentity(entry)))]
+    .map(({ src }) => src);
 }
 
 export function mainProductImage(product: Pick<Product, "images" | "sourceImages">): string | undefined {

@@ -33,10 +33,10 @@ const product = (wooProductId) => ({
   availability: {}, sourceImages: [], price: 1, currency: 'USD', status: 'AVAILABLE', images: [], variants: [],
 });
 
-test('QA classification exposes 8 Core, 3 Shop-extra and 17 active AW26 products', () => {
+test('QA classification exposes 8 Core, 2 Shop-extra and 17 active AW26 products', () => {
   const m = merchandising();
   assert.equal(m.CORE_PRODUCT_IDS.length, 8);
-  assert.equal(m.SHOP_EXTRA_PRODUCT_IDS.length, 3);
+  assert.equal(m.SHOP_EXTRA_PRODUCT_IDS.length, 2);
   assert.equal(m.AW26_PRODUCT_IDS.length, 17);
   assert.deepEqual(m.AW26_EXCLUDED_PRODUCT_IDS, [3923, 4102]);
   assert.equal(m.AW26_BLOCKED_PRODUCT_IDS[3923], 'BLOCKED_PENDING_PRINTFUL_CORRECTION');
@@ -48,8 +48,8 @@ test('QA classification exposes 8 Core, 3 Shop-extra and 17 active AW26 products
   assert.equal(m.DROP_VISIBLE, true);
   assert.equal(m.ACTIVE_DROP_PRODUCT_IDS.length, 17);
   assert.equal(m.LEGACY_PRODUCT_IDS.length, 14);
-  assert.equal(m.PUBLIC_STORE_PRODUCT_IDS.length, 28);
-  assert.equal(new Set(m.PUBLIC_STORE_PRODUCT_IDS).size, 28);
+  assert.equal(m.PUBLIC_STORE_PRODUCT_IDS.length, 27);
+  assert.equal(new Set(m.PUBLIC_STORE_PRODUCT_IDS).size, 27);
 });
 
 test('Shop allowlist excludes every legacy product and preserves configured order', () => {
@@ -166,7 +166,7 @@ test('home merchandising is centralized, public and visually non-repetitive', ()
   assert.deepEqual(home.HOME_AW26_PRODUCT_IDS, m.AW26_PRODUCT_IDS);
   assert.equal(home.HOME_AW26_VISIBLE, true);
   assert.equal(home.HOME_CORE_PRODUCT_IDS.length, 5);
-  assert.equal(home.HOME_SELECTED_PRODUCT_IDS.length, 5);
+  assert.equal(home.HOME_SELECTED_PRODUCT_IDS.length, 4);
   for (const id of [
     ...home.HOME_HERO_PRODUCT_IDS,
     ...home.HOME_CORE_PRODUCT_IDS,

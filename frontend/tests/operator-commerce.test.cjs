@@ -31,7 +31,7 @@ try {
 } finally {
   Module._load = originalLoad;
 }
-const { mapOperatorProduct } = compiled.exports;
+const { aw26StandardRetailOpen, mapOperatorProduct } = compiled.exports;
 const operatorSource = readFileSync(filename, 'utf8');
 
 const hiddenProduct = (extra = {}) => ({
@@ -66,8 +66,30 @@ test('maps hidden AW26 products for read-only QA without making them purchasable
   assert.deepEqual(product.attributes.map((attribute) => attribute.name), ['Color', 'Size']);
 });
 
-test('refuses AW26 products that are published or publicly visible', () => {
-  assert.throws(() => mapOperatorProduct(hiddenProduct({ status: 'publish' })), /safely hidden/);
+test('published AW26 becomes standard retail after the preorder window at the Woo price', () => {
+  const before = new Date('2026-11-22T23:59:59Z');
+  const after = new Date('2026-11-23T00:00:00Z');
+  assert.equal(aw26StandardRetailOpen(before), false);
+  assert.equal(aw26StandardRetailOpen(after), true);
+  const product = mapOperatorProduct(hiddenProduct({ status: 'publish' }), { now: after });
+  assert.equal(product.previewOnly, false);
+  assert.equal(product.status, 'AVAILABLE');
+  assert.equal(product.price, 78);
+  assert.equal(product.variants.every((variant) => variant.status === 'AVAILABLE'), true);
+  assert.equal(product.variants.every((variant) => variant.availability.is_purchasable), true);
+});
+
+test('accepts allowlisted publish-hidden AW26 products as read-only previews', () => {
+  const product = mapOperatorProduct(
+    hiddenProduct({ status: 'publish' }), { now: new Date('2026-11-22T23:59:59Z') },
+  );
+  assert.equal(product.previewOnly, true);
+  assert.equal(product.availability.is_purchasable, false);
+  assert.equal(product.variants.every((variant) => variant.availability.is_purchasable === false), true);
+});
+
+test('refuses non-allowlisted published products and publicly visible products', () => {
+  assert.throws(() => mapOperatorProduct(hiddenProduct({ id: 9999, status: 'publish' })), /safely hidden/);
   assert.throws(() => mapOperatorProduct(hiddenProduct({ catalog_visibility: 'visible' })), /safely hidden/);
 });
 
@@ -102,7 +124,8 @@ test('exact color matching keeps black distinct from vintage-black', () => {
       { id: 4, src: 'https://lockcityclothes.com/uploads/unisex-sweatshirt-black-back-44444444.jpg' },
     ],
   }));
-  assert.deepEqual(product.sourceImages.map((image) => image.id), [2, 4]);
+  assert.deepEqual(product.sourceImages.filter((image) => image.id).map((image) => image.id), [2, 4]);
+  assert.equal(product.sourceImages.at(-1).src, '/product-media/lc-ice-day-black-back.png');
 });
 
 test('exact matching preserves all 27 sellable color images across AW26 color products', () => {
@@ -138,11 +161,53 @@ test('a missing expected filename token never creates an empty gallery', () => {
     slug: 'lockmark-ribbed-beanie',
     images: [{ id: 1, src: 'https://lockcityclothes.com/uploads/editorial-beanie.jpg' }],
   }));
-  assert.equal(product.sourceImages.length, 1);
+  assert.equal(product.sourceImages.length, 2);
+  assert.equal(product.sourceImages[0].id, 1);
+  assert.equal(product.sourceImages[1].src, '/product-media/lockmark-ribbed-beanie-rust-back.png');
+});
+
+test('duplicate Woo image entries are exposed only once', () => {
+  const duplicate = 'https://lockcityclothes.com/uploads/waffle-beanie-rust-front-abcdef12.jpg';
+  const product = mapOperatorProduct(hiddenProduct({
+    id: 3915,
+    name: 'Lockmark Ribbed Beanie',
+    slug: 'lockmark-ribbed-beanie',
+    images: [
+      { id: 3922, src: duplicate },
+      { id: 4191, src: `${duplicate}?duplicate=1` },
+    ],
+  }));
+  assert.equal(product.sourceImages.length, 2);
+  assert.equal(product.images.length, 2);
+  assert.equal(product.sourceImages[0].id, 3922);
+  assert.equal(product.sourceImages[1].src, '/product-media/lockmark-ribbed-beanie-rust-back.png');
+  assert.equal(product.images[1], '/product-media/lockmark-ribbed-beanie-rust-back.png');
+});
+
+test('every known duplicate gallery receives one reviewed rear view without changing Woo', () => {
+  const expected = new Map([
+    [3915, '/product-media/lockmark-ribbed-beanie-rust-back.png'],
+    [3973, '/product-media/lockmark-socks-white-back.png'],
+    [4005, '/product-media/dreamers-crest-white-back.png'],
+    [4067, '/product-media/lc-ice-day-black-back.png'],
+  ]);
+  for (const [id, rear] of expected) {
+    const product = mapOperatorProduct(hiddenProduct({
+      id,
+      name: `Product ${id}`,
+      slug: `product-${id}`,
+      images: [{ id: 1, src: `https://lockcityclothes.com/uploads/product-${id}-front.jpg` }],
+    }));
+    assert.equal(product.sourceImages.at(-1).src, rear);
+    assert.equal(product.images.at(-1), rear);
+    assert.equal(product.sourceImages.length, 2);
+  }
 });
 
 test('loads the protected AW26 catalog in one cacheable batch and supports direct PDP reads', () => {
   assert.match(operatorSource, /operatorFetch\("\/aw26\/products"\)/);
+  assert.match(operatorSource, /OPERATOR_PROTECTION_BYPASS_SECRET/);
+  assert.match(operatorSource, /headers\["x-vercel-protection-bypass"\]/);
   assert.match(operatorSource, /next: \{ revalidate: 300 \}/);
   assert.match(operatorSource, /requestedIds\.has\(product\.id\)/);
   assert.match(operatorSource, /AW26_PRODUCT_ID_BY_SLUG/);

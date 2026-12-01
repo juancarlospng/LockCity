@@ -3,7 +3,7 @@ import type { Product } from "./types";
 
 export const HOME_HERO_PRODUCT_IDS = [3292, 2911, 3011] as const;
 export const HOME_CORE_PRODUCT_IDS = [3292, 3011, 3058, 3179, 3214] as const;
-export const HOME_SELECTED_PRODUCT_IDS = [2415, 3699, 3704, 2911, 3149] as const;
+export const HOME_SELECTED_PRODUCT_IDS = [3699, 3704, 2911, 3149] as const;
 export const HOME_EDITORIAL_PRODUCT_IDS = [3011, 3292] as const;
 export const HOME_AW26_PRODUCT_IDS = AW26_PRODUCT_IDS;
 export const HOME_AW26_VISIBLE = AW26_VISIBLE;

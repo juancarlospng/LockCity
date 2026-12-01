@@ -53,3 +53,12 @@ test('order confirmation and bag avoid technical infrastructure copy', () => {
     assert.doesNotMatch(source, new RegExp(phrase, 'i'));
   }
 });
+
+test('AW26 product pages resolve the verified Operator gallery before the public Store API', () => {
+  const source = read('lib/commerce.ts');
+  const start = source.indexOf('async getProductBySlug');
+  const end = source.indexOf('async getRelatedProducts', start);
+  const method = source.slice(start, end);
+  assert.ok(start >= 0 && end > start);
+  assert.ok(method.indexOf('getOperatorProductBySlug') < method.indexOf('adapter.getProductBySlug'));
+});

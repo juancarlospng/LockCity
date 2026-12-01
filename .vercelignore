@@ -3,6 +3,7 @@ memory/
 test_reports/
 tests/
 wordpress/
+qa/
 .emergent/
 frontend/node_modules/
 frontend/.next/

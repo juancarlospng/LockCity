@@ -180,9 +180,9 @@ before/after plus `operation_id` and `verified`. A stale version returns
 manual reconciliation and are never automatically replayed.
 
 The AW26 product route is independently allowlisted for 19 verified candidates.
-The active merchandising set contains 18 products. WooCommerce product `4102`
-remains readable and hard-hideable but is excluded from AW26 by Lock City and does
-not permit merchandising writes through this route.
+The active merchandising set contains 17 products. WooCommerce products `3923`
+and `4102` remain readable and hard-hideable but are excluded from active AW26 by
+Lock City and do not permit merchandising writes through this route.
 Its GET response audits the draft/hidden parent,
 all paginated variations, parent and variation prices, stock status, SKU, attributes, images,
 categories and non-sensitive Printful metadata. PATCH accepts only `name`,

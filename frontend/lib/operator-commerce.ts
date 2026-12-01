@@ -76,6 +76,32 @@ const AW26_IMAGE_COLOR_SLUGS: Readonly<Partial<Record<number, readonly string[]>
   4143: ["black", "navy-blazer"],
 };
 
+// These products arrived from Woo with the same attachment repeated. Keep the
+// commercial catalog read-only and complete their storefront galleries with a
+// reviewed rear view stored alongside the frontend instead.
+const SUPPLEMENTAL_REAR_IMAGES: Readonly<Partial<Record<number, ProductImage>>> = {
+  3915: {
+    src: "/product-media/lockmark-ribbed-beanie-rust-back.png",
+    name: "Lockmark Ribbed Beanie rust back",
+    alt: "Lockmark Ribbed Beanie in rust, back view",
+  },
+  3973: {
+    src: "/product-media/lockmark-socks-white-back.png",
+    name: "Lockmark Embroidered Socks white back",
+    alt: "Lockmark Embroidered Socks in white, back view",
+  },
+  4005: {
+    src: "/product-media/dreamers-crest-white-back.png",
+    name: "Dreamers Crest Sweater white back",
+    alt: "Dreamers Crest Sweater in white, back view",
+  },
+  4067: {
+    src: "/product-media/lc-ice-day-black-back.png",
+    name: "LC ICE DAY Sweatshirt black back",
+    alt: "LC ICE DAY Sweatshirt in black, back view",
+  },
+};
+
 const PRINTFUL_VIEW_SUFFIXES = [
   ["front", "left"], ["front", "right"], ["back", "left"], ["back", "right"],
   ["zoomed", "in"], ["front"], ["back"], ["left"], ["right"],
@@ -112,16 +138,34 @@ function exactImageColors(images: ProductImage[]): Map<string, string | undefine
   }));
 }
 
+function uniqueImages(images: ProductImage[]): ProductImage[] {
+  const seen = new Set<string>();
+  return images.filter((image) => {
+    let key = image.src;
+    try {
+      const url = new URL(image.src);
+      url.hash = "";
+      url.search = "";
+      key = url.toString();
+    } catch { /* Keep malformed sources distinguishable by their original value. */ }
+    key = key.toLowerCase();
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
 function storefrontImages(productId: number, images: ProductImage[]): ProductImage[] {
+  const unique = uniqueImages(images);
   const colors = AW26_IMAGE_COLOR_SLUGS[productId];
-  if (!colors?.length) return images;
+  if (!colors?.length) return unique;
   const allowed = new Set(colors.map((color) => slug(color)));
-  const inferredColors = exactImageColors(images);
-  const filtered = images.filter((image) => {
+  const inferredColors = exactImageColors(unique);
+  const filtered = unique.filter((image) => {
     const color = inferredColors.get(image.src);
     return color !== undefined && allowed.has(color);
   });
-  return filtered.length > 0 ? filtered : images;
+  return filtered.length > 0 ? filtered : unique;
 }
 
 function plainText(value?: string): string | undefined {
@@ -150,6 +194,7 @@ function effectivePrice(regular?: string, sale?: string): number | undefined {
 }
 
 function imageProxy(src: string): string {
+  if (src.startsWith("/")) return src;
   return `/store/media?src=${encodeURIComponent(src)}`;
 }
 
@@ -158,11 +203,11 @@ function slug(value: string): string {
     .replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
 }
 
-function availability(stockStatus?: string): ProductAvailability {
+function availability(stockStatus?: string, purchasable = false): ProductAvailability {
   const inStock = stockStatus === "instock";
   return {
     is_in_stock: inStock,
-    is_purchasable: false,
+    is_purchasable: purchasable && inStock,
     is_on_backorder: stockStatus === "onbackorder",
     stock_status: stockStatus,
   };
@@ -208,17 +253,34 @@ function mapVariant(raw: OperatorVariation, parentId: number): ProductVariant | 
   };
 }
 
-export function mapOperatorProduct(raw: OperatorProduct): Product {
+const AW26_PREORDER_END = "2026-11-22T23:59:59Z";
+
+/** The campaign price ends on November 22; the products remain normal retail. */
+export function aw26StandardRetailOpen(now: Date = new Date()): boolean {
+  const timestamp = now.getTime();
+  return Number.isFinite(timestamp) && timestamp > Date.parse(AW26_PREORDER_END);
+}
+
+export function mapOperatorProduct(raw: OperatorProduct, options: { now?: Date } = {}): Product {
   if (!Number.isInteger(raw.id) || !raw.name || !raw.slug || !raw.type) {
     throw new CommerceError("woocommerce", "Invalid AW26 product returned by Operator API");
   }
-  if (raw.status !== "draft" || raw.catalog_visibility !== "hidden") {
+  const allowlistedPreview = Object.values(AW26_PRODUCT_ID_BY_SLUG).includes(raw.id!);
+  const productSalesEnabled = allowlistedPreview && raw.status === "publish"
+    && aw26StandardRetailOpen(options.now);
+  if ((raw.status !== "draft" && !(allowlistedPreview && raw.status === "publish"))
+      || raw.catalog_visibility !== "hidden") {
     throw new CommerceError("woocommerce", "AW26 product is not safely hidden in WooCommerce");
   }
 
-  const sourceImages = storefrontImages(raw.id!, (raw.images ?? []).flatMap((image) => (
+  const wooImages = storefrontImages(raw.id!, (raw.images ?? []).flatMap((image) => (
     image.src ? [{ id: image.id, src: image.src, alt: image.alt }] : []
   )));
+  const supplementalRear = SUPPLEMENTAL_REAR_IMAGES[raw.id!];
+  const sourceImages = uniqueImages([
+    ...wooImages,
+    ...(supplementalRear ? [supplementalRear] : []),
+  ]);
   let variants = (raw.variations ?? []).flatMap((variant) => {
     const mapped = mapVariant(variant, raw.id!);
     return mapped ? [mapped] : [];
@@ -228,13 +290,13 @@ export function mapOperatorProduct(raw: OperatorProduct): Product {
     variants = [{
       id: `woo-${raw.id}-default`,
       size: "OS",
-      status: "COMING_SOON",
+      status: productSalesEnabled ? "AVAILABLE" : "COMING_SOON",
       price: amount,
       regularPrice: price(raw.regular_price),
       salePrice: price(raw.sale_price),
       currency: "USD",
       detailsState: "resolved",
-      availability: availability(raw.stock_status),
+      availability: availability(raw.stock_status, productSalesEnabled),
       attributes: [],
     }];
   }
@@ -246,6 +308,14 @@ export function mapOperatorProduct(raw: OperatorProduct): Product {
   const maxPrice = Math.max(...prices);
   const inStock = variants.some((variant) => variant.availability?.is_in_stock === true);
   const categories = Array.isArray(raw.categories) ? raw.categories : [];
+  variants = variants.map((variant) => ({
+    ...variant,
+    status: productSalesEnabled ? "AVAILABLE" : "COMING_SOON",
+    availability: variant.availability ? {
+      ...variant.availability,
+      is_purchasable: productSalesEnabled && variant.availability.is_in_stock,
+    } : variant.availability,
+  }));
 
   return {
     id: `woo-${raw.id}`,
@@ -264,22 +334,23 @@ export function mapOperatorProduct(raw: OperatorProduct): Product {
     category: categories[0]?.slug,
     collection: "aw26",
     hasOptions: raw.type === "variable",
-    status: "COMING_SOON",
+    status: productSalesEnabled ? "AVAILABLE" : "COMING_SOON",
     availability: {
       is_in_stock: inStock,
-      is_purchasable: false,
+      is_purchasable: productSalesEnabled && inStock,
       stock_status: inStock ? "instock" : "outofstock",
     },
     shortDescription: plainText(raw.short_description),
     description: plainText(raw.description),
-    previewOnly: true,
+    previewOnly: !productSalesEnabled,
     variants,
   };
 }
 
-function operatorConfig(): { baseUrl: string; token: string } {
+function operatorConfig(): { baseUrl: string; token: string; protectionBypass?: string } {
   const baseUrl = process.env.OPERATOR_API_URL?.trim();
   const token = process.env.OPERATOR_API_TOKEN?.trim();
+  const protectionBypass = process.env.OPERATOR_PROTECTION_BYPASS_SECRET?.trim();
   if (!baseUrl || !token) {
     throw new CommerceError("configuration", "AW26 preview connection is not configured");
   }
@@ -289,15 +360,17 @@ function operatorConfig(): { baseUrl: string; token: string } {
   if (parsed.protocol !== "https:" || parsed.username || parsed.password || parsed.search || parsed.hash) {
     throw new CommerceError("configuration", "AW26 preview URL is invalid");
   }
-  return { baseUrl: parsed.origin, token };
+  return { baseUrl: parsed.origin, token, protectionBypass: protectionBypass || undefined };
 }
 
 async function operatorFetch(path: string): Promise<unknown> {
-  const { baseUrl, token } = operatorConfig();
+  const { baseUrl, token, protectionBypass } = operatorConfig();
+  const headers: Record<string, string> = { Authorization: `Bearer ${token}` };
+  if (protectionBypass) headers["x-vercel-protection-bypass"] = protectionBypass;
   let response: Response;
   try {
     response = await fetch(`${baseUrl}/api/operator/v1${path}`, {
-      headers: { Authorization: `Bearer ${token}` },
+      headers,
       next: { revalidate: 300 },
       signal: AbortSignal.timeout(60000),
     });
@@ -340,7 +413,7 @@ export async function getOperatorCatalog(productIds: readonly number[]): Promise
       const requestedIds = new Set(productIds);
       const products = raw
         .filter((product) => typeof product.id === "number" && requestedIds.has(product.id))
-        .map(mapOperatorProduct);
+        .map((product) => mapOperatorProduct(product));
       const byId = new Map(products.map((product) => [product.wooProductId!, product]));
       if (byId.size !== productIds.length || productIds.some((id) => !byId.has(id))) {
         throw new CommerceError("woocommerce", "AW26 preview returned an incomplete catalog");

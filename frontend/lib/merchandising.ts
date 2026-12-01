@@ -3,7 +3,7 @@ import type { Product } from "./types";
 // Temporary launch merchandising. WooCommerce remains the source of truth for
 // every commercial field; this file controls storefront visibility only.
 export const CORE_PRODUCT_IDS = [2911, 3011, 3058, 3149, 3179, 3214, 3292, 3686] as const;
-export const SHOP_EXTRA_PRODUCT_IDS = [2415, 3699, 3704] as const;
+export const SHOP_EXTRA_PRODUCT_IDS = [3699, 3704] as const;
 export const AW26_PRODUCT_IDS = [
   3823, 3854, 3915, 3932, 3941, 3950, 3973, 3979,
   3996, 4005, 4022, 4040, 4048, 4067, 4084, 4093, 4143,

@@ -86,6 +86,32 @@ test('image ordering prefers mockup and model imagery while preserving single im
   assert.equal(productImagesForColor(bottomGallery, 'Navy Blazer')[0], '/navy-bottom');
 });
 
+test('product galleries remove duplicates and place an authentic front/back pair first', () => {
+  const { orderedProductImages, productImagesForColor } = load('lib/product-media.ts');
+  const gallery = {
+    images: ['/front', '/front-duplicate', '/detail', '/back'],
+    sourceImages: [
+      { src: 'https://store.test/cap-black-front.jpg', alt: 'Front' },
+      { src: 'https://store.test/cap-black-front.jpg?copy=1', alt: 'Front duplicate' },
+      { src: 'https://store.test/cap-black-detail.jpg', alt: 'Product detail' },
+      { src: 'https://store.test/cap-black-back.jpg', alt: 'Back' },
+    ],
+  };
+  assert.deepEqual(orderedProductImages(gallery).slice(0, 2), ['/front', '/back']);
+  assert.equal(orderedProductImages(gallery).includes('/front-duplicate'), false);
+
+  const colorGallery = {
+    images: ['/black-front', '/navy-front', '/navy-back', '/black-back'],
+    sourceImages: [
+      { src: 'https://store.test/top-black-front.jpg' },
+      { src: 'https://store.test/top-navy-front.jpg' },
+      { src: 'https://store.test/top-navy-back.jpg' },
+      { src: 'https://store.test/top-black-back.jpg' },
+    ],
+  };
+  assert.deepEqual(productImagesForColor(colorGallery, 'Navy').slice(0, 2), ['/navy-front', '/navy-back']);
+});
+
 test('card action exposes priced quick add, active variable options and honest sold-out states', () => {
   const { getProductCardAction } = load('lib/product-card-state.ts');
   const simple = getProductCardAction(product());
@@ -131,6 +157,7 @@ test('AW26 image quality prioritizes hero and primary PDP without overfetching t
   assert.match(hero, /sizes="\(max-width: 1023px\) 100vw, 72vw"/);
   assert.match(config, /qualities: \[70, 75, 82, 86, 88, 90\]/);
   assert.match(config, /pathname: "\/images\/\*\*"/);
+  assert.match(config, /pathname: "\/product-media\/\*\*"/);
   assert.match(hero, /\/images\/aw26-quarter-zip-cutout\.png/);
   assert.doesNotMatch(hero, /mask-image:radial-gradient/);
   assert.match(hero, /drop-shadow/);

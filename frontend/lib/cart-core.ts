@@ -4,6 +4,13 @@ export interface CartSnapshot {
   items: CartItem[];
   count: number;
   subtotal: number;
+  discount: number;
+  shipping: number;
+  itemTax: number;
+  shippingTax: number;
+  totalTax: number;
+  needsShipping: boolean;
+  hasCalculatedShipping: boolean;
   total: number;
   currency: string;
 }
@@ -23,7 +30,12 @@ export class CartApiError extends Error {
   }
 }
 
-export const emptyCart = (): CartSnapshot => ({ items: [], count: 0, subtotal: 0, total: 0, currency: "USD" });
+export const emptyCart = (): CartSnapshot => ({
+  items: [], count: 0, subtotal: 0, discount: 0, shipping: 0,
+  itemTax: 0, shippingTax: 0, totalTax: 0,
+  needsShipping: false, hasCalculatedShipping: false,
+  total: 0, currency: "USD",
+});
 
 /** Prevent an older cart request from replacing a newer server-authoritative result. */
 export class CartRequestEpoch {
@@ -119,7 +131,17 @@ export function mapCart(raw: unknown): CartSnapshot {
   return {
     items,
     count: Number(cart.items_count ?? items.reduce((sum, item) => sum + item.qty, 0)),
-    subtotal: amount(totals.total_items, minorUnit),
+    // Woo exposes the pre-discount line subtotal on each item and all other
+    // monetary components at cart level. Keep those server-authoritative
+    // values separate so the UI never hides shipping inside the final total.
+    subtotal: items.reduce((sum, item) => sum + item.subtotal, 0),
+    discount: amount(totals.total_discount, minorUnit),
+    shipping: amount(totals.total_shipping, minorUnit),
+    itemTax: amount(totals.total_items_tax, minorUnit),
+    shippingTax: amount(totals.total_shipping_tax, minorUnit),
+    totalTax: amount(totals.total_tax, minorUnit),
+    needsShipping: cart.needs_shipping === true,
+    hasCalculatedShipping: cart.has_calculated_shipping === true,
     total: amount(totals.total_price, minorUnit),
     currency,
   };
