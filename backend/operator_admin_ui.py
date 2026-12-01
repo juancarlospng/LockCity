@@ -15,11 +15,12 @@ SHELL = """<!doctype html>
   <meta name="robots" content="noindex,nofollow">
   <title>Lock City Operator</title>
   <link rel="stylesheet" href="/operator/assets/admin.css">
+  <link rel="stylesheet" href="/operator/assets/applications.css">
 </head>
 <body>
   <header class="topbar">
     <a class="brand" href="/operator/affiliates">LOCK CITY <span>OPERATOR</span></a>
-    <nav><a href="/operator/affiliates">Affiliates</a></nav>
+    <nav><a href="/operator/affiliates">Affiliates</a> · <a href="/operator/applications">Applications</a></nav>
     <button id="logout" class="ghost" type="button" hidden>Log out</button>
   </header>
   <div id="safe-state" class="safe-state" hidden></div>
@@ -49,12 +50,21 @@ def create_operator_admin_router() -> APIRouter:
             ASSET_ROOT / "admin.js", media_type="text/javascript",
             headers={"Cache-Control": "public, max-age=300", "X-Content-Type-Options": "nosniff"})
 
+    @router.get("/operator/assets/applications.css")
+    async def operator_applications_css():
+        return FileResponse(
+            ASSET_ROOT / "applications.css", media_type="text/css",
+            headers={"Cache-Control": "public, max-age=300",
+                     "X-Content-Type-Options": "nosniff"})
+
     @router.get("/operator/{path:path}")
     async def operator_shell(path: str):
-        allowed = path == "login" or path == "affiliates" or path == "affiliates/new"
+        allowed = path in {"login", "affiliates", "affiliates/new", "applications"}
         parts = path.split("/")
         if (len(parts) in {2, 3} and parts[0] == "affiliates"
                 and parts[1] and (len(parts) == 2 or parts[2] in {"commissions", "withdrawals"})):
+            allowed = True
+        if len(parts) == 2 and parts[0] == "applications" and parts[1]:
             allowed = True
         if not allowed:
             return HTMLResponse("Not found", status_code=404)

@@ -22,6 +22,9 @@ from operator_audit import AuditEventError
 from operator_affiliates import (AffiliateCreate, AffiliatePatch,
                                  CommissionMutation, CommissionSync,
                                  WithdrawalCreate, WithdrawalMutation)
+from operator_affiliate_applications import (
+    APPLICATION_STATUSES, AffiliateApplicationApprove, AffiliateApplicationPatch,
+    AffiliateApplicationSubmit, verify_public_signature)
 from operator_auth import AuthError
 from operator_environment import runtime_status
 from operator_orders import AdminOrderCreate, AdminOrderEmail
@@ -1378,7 +1381,7 @@ class Aw26ProductService:
 def create_router(
         store, woo=None, printful=None, auth=None,
         audit_events=None, order_service=None, affiliate_store=None,
-        affiliate_service=None):
+        affiliate_service=None, application_store=None, application_service=None):
     from printful_api import (AW26_EDITORIAL_RECOMMENDATIONS, AW26_TEMPLATE_IDS,
                               PrintfulClient, normalize_mockup_task_result,
                               plan_mockup_batches)
@@ -1463,6 +1466,27 @@ def create_router(
             return model.model_validate_json(raw)
         except ValidationError:
             raise OperatorError(400, "INVALID_AFFILIATE_REQUEST") from None
+
+    async def application_body(request, model, limit=32768):
+        raw = await request.body()
+        if len(raw) > limit:
+            raise OperatorError(413, "BODY_TOO_LARGE")
+        try:
+            return raw, model.model_validate_json(raw)
+        except ValidationError:
+            raise OperatorError(400, "INVALID_AFFILIATE_APPLICATION") from None
+
+    def application_filters(request):
+        allowed = {"page", "per_page", "status", "search"}
+        if any(key not in allowed for key in request.query_params.keys()):
+            raise OperatorError(400, "INVALID_APPLICATION_FILTER")
+        status = request.query_params.get("status")
+        if status is not None and status not in APPLICATION_STATUSES:
+            raise OperatorError(400, "INVALID_APPLICATION_FILTER")
+        search = request.query_params.get("search")
+        if search is not None and (not search.strip() or len(search) > 100):
+            raise OperatorError(400, "INVALID_APPLICATION_FILTER")
+        return status, search.strip() if search else None
 
     def affiliate_filters(request):
         allowed = {"page", "per_page", "status", "coupon_code", "search"}
@@ -1590,6 +1614,8 @@ def create_router(
                              os.getenv("OPERATOR_EMAIL_SEND_ENABLED") == "true",
                          "affiliate_writes_enabled":
                              os.getenv("OPERATOR_AFFILIATE_WRITE_ENABLED") == "true",
+                         "affiliate_application_submit_enabled":
+                             os.getenv("AFFILIATE_APPLICATION_SUBMIT_ENABLED") == "true",
                          "aw26_product_writes_enabled":
                              os.getenv("AW26_PRODUCT_WRITE_ENABLED") == "true",
                          "aw26_publish_enabled": os.getenv("AW26_PUBLISH_ENABLED") == "true"}
@@ -1795,6 +1821,93 @@ def create_router(
             return 200, {"items": await affiliate_store.list_affiliates(
                              page, size, status=status, coupon_code=coupon, search=search),
                          "page": page, "per_page": size}
+        return await dispatch(request, action)
+
+    @router.post("/affiliate-applications")
+    async def submit_affiliate_application(request: Request):
+        async def action():
+            if os.getenv("AFFILIATE_APPLICATION_SUBMIT_ENABLED") != "true":
+                raise OperatorError(403, "AFFILIATE_APPLICATION_SUBMISSIONS_DISABLED")
+            if application_service is None:
+                raise OperatorError(503, "AFFILIATE_APPLICATIONS_NOT_CONFIGURED")
+            raw, body = await application_body(request, AffiliateApplicationSubmit)
+            timestamp = request.headers.get("x-lock-city-application-timestamp", "")
+            fingerprint = request.headers.get("x-lock-city-client-fingerprint", "")
+            signature = request.headers.get("x-lock-city-application-signature", "")
+            idempotency_key = request.headers.get("idempotency-key", "")
+            verify_public_signature(raw, timestamp, fingerprint, signature)
+            return await application_service.submit(body, fingerprint, idempotency_key)
+        try:
+            status_code, result = await action()
+        except AuditEventError as exc:
+            status_code, result = exc.status, {"error": exc.code}
+        except OperatorError as exc:
+            status_code, result = exc.status, {"error": exc.code}
+        except Exception:
+            status_code, result = 503, {"error": "AFFILIATE_APPLICATIONS_UNAVAILABLE"}
+        return JSONResponse(result, status_code=status_code,
+                            headers={"Cache-Control": "no-store"})
+
+    @router.get("/affiliate-applications")
+    async def list_affiliate_applications(request: Request):
+        async def action():
+            if application_store is None:
+                raise OperatorError(503, "AFFILIATE_APPLICATIONS_NOT_CONFIGURED")
+            page, size = pagination(request)
+            status_value, search = application_filters(request)
+            return 200, {"items": await application_store.list(
+                page, size, status_value, search), "page": page, "per_page": size}
+        return await dispatch(request, action)
+
+    @router.get("/affiliate-applications/{application_id}")
+    async def get_affiliate_application(application_id: str, request: Request):
+        async def action():
+            if application_store is None:
+                raise OperatorError(503, "AFFILIATE_APPLICATIONS_NOT_CONFIGURED")
+            parsed = valid_uuid(application_id, "INVALID_APPLICATION_ID")
+            result = await application_store.get(parsed)
+            if result is None:
+                raise OperatorError(404, "APPLICATION_NOT_FOUND")
+            return 200, result
+        return await dispatch(request, action)
+
+    @router.get("/affiliate-applications/{application_id}/audit")
+    async def affiliate_application_audit(application_id: str, request: Request):
+        async def action():
+            if application_store is None or audit_events is None:
+                raise OperatorError(503, "AFFILIATE_APPLICATIONS_NOT_CONFIGURED")
+            parsed = valid_uuid(application_id, "INVALID_APPLICATION_ID")
+            if await application_store.get(parsed) is None:
+                raise OperatorError(404, "APPLICATION_NOT_FOUND")
+            page, size = pagination(request)
+            items = await audit_events.store.list_for_entities([
+                "affiliate_application.submit", "affiliate_application.update",
+                "affiliate_application.approve"], [parsed], page, size)
+            return 200, {"items": items, "page": page, "per_page": size}
+        return await dispatch(request, action)
+
+    @router.patch("/affiliate-applications/{application_id}")
+    async def patch_affiliate_application(application_id: str, request: Request):
+        async def action():
+            affiliate_writes_enabled()
+            if application_service is None:
+                raise OperatorError(503, "AFFILIATE_APPLICATIONS_NOT_CONFIGURED")
+            parsed = valid_uuid(application_id, "INVALID_APPLICATION_ID")
+            _, body = await application_body(request, AffiliateApplicationPatch)
+            return await application_service.patch(
+                parsed, body, getattr(request.state, "operator_actor", "unknown"))
+        return await dispatch(request, action)
+
+    @router.post("/affiliate-applications/{application_id}/approve")
+    async def approve_affiliate_application(application_id: str, request: Request):
+        async def action():
+            affiliate_writes_enabled()
+            if application_service is None:
+                raise OperatorError(503, "AFFILIATE_APPLICATIONS_NOT_CONFIGURED")
+            parsed = valid_uuid(application_id, "INVALID_APPLICATION_ID")
+            _, body = await application_body(request, AffiliateApplicationApprove)
+            return await application_service.approve(
+                parsed, body, getattr(request.state, "operator_actor", "unknown"))
         return await dispatch(request, action)
 
     @router.get("/referrals/{slug}")

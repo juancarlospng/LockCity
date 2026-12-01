@@ -29,6 +29,10 @@ def test_all_affiliate_admin_routes_serve_same_origin_shell():
         assert "LOCK CITY" in response.text
         assert "connect-src 'self'" in response.headers["content-security-policy"]
         assert response.headers["cache-control"] == "no-store"
+    for path in ("/operator/applications", f"/operator/applications/{affiliate_id}"):
+        response = request(path)
+        assert response.status_code == 200
+        assert "Applications" in response.text
 
 
 def test_unknown_operator_route_is_not_exposed():
@@ -46,6 +50,9 @@ def test_ui_uses_operator_auth_csrf_confirmations_and_no_direct_woo_credentials(
     assert "Cancel this withdrawal and release its reserved balance" in source
     assert "data-withdrawal=\"cancel\"" in source
     assert "/withdrawals/${button.dataset.id}/${action}" in source
+    assert "renderApplications" in source
+    assert "renderApplication" in source
+    assert "/affiliate-applications/${id}/approve" in source
     for forbidden in ("consumer_key", "consumer_secret", "WC_REST_CONSUMER_KEY"):
         assert forbidden not in source
 

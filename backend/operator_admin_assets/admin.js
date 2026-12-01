@@ -110,6 +110,50 @@
     });
   }
 
+  async function renderApplications() {
+    const params = new URLSearchParams(location.search);
+    const query = params.toString() ? `?${params}` : '';
+    const data = await api(`/affiliate-applications${query}`);
+    app.innerHTML = `<div class="page-head"><div><div class="eyebrow">Affiliate intake</div><h1>Applications</h1></div></div>
+      <form class="filters" id="application-filters">
+        <input name="search" value="${esc(params.get('search')||'')}" placeholder="Search name or email" aria-label="Search applications">
+        <select name="status" aria-label="Application status"><option value="">All statuses</option>${['pending','under_review','approved','rejected'].map(v=>`<option value="${v}" ${params.get('status')===v?'selected':''}>${v.replace('_',' ')}</option>`).join('')}</select>
+        <button type="submit" class="ghost">Filter</button>
+      </form>
+      <div class="table-wrap"><table><thead><tr><th>Applicant</th><th>Country</th><th>Status</th><th>Submitted</th><th>Reviewed</th></tr></thead>
+      <tbody>${data.items.map(row=>`<tr><td><a href="/operator/applications/${esc(row.application_id)}"><strong>${esc(row.full_name)}</strong><br><span class="muted">${esc(row.email)}</span></a></td><td>${esc(row.country)}</td><td>${status(row.status)}</td><td>${date(row.created_at)}</td><td>${date(row.reviewed_at)}</td></tr>`).join('') || `<tr><td colspan="5" class="empty">No applications found.</td></tr>`}</tbody></table></div>`;
+    document.querySelector('#application-filters').addEventListener('submit', event => {
+      event.preventDefault(); const form=new FormData(event.currentTarget); const next=new URLSearchParams();
+      for(const [name,value] of form) if(String(value).trim()) next.set(name,String(value).trim());
+      location.assign(`/operator/applications?${next}`);
+    });
+  }
+
+  async function renderApplication(id) {
+    const [item,audit] = await Promise.all([api(`/affiliate-applications/${id}`),api(`/affiliate-applications/${id}/audit?per_page=20`)]);
+    const channels = [['Instagram',item.instagram_url],['TikTok',item.tiktok_url],['Website',item.website_url]].filter(([,value])=>value);
+    app.innerHTML = `<div class="page-head"><div><div class="eyebrow">Affiliate application</div><h1>${esc(item.full_name)}</h1></div>${status(item.status)}</div>
+      <section class="split"><div class="panel"><h2>Application</h2>
+        <dl class="details"><dt>Email</dt><dd>${esc(item.email)}</dd><dt>Country</dt><dd>${esc(item.country)}</dd><dt>Audience</dt><dd>${item.audience_size==null?'Not provided':Number(item.audience_size).toLocaleString()}</dd><dt>Submitted</dt><dd>${date(item.created_at)}</dd></dl>
+        <h3>Channels</h3><ul>${channels.map(([label,value])=>`<li><a href="${esc(value)}" target="_blank" rel="noreferrer">${esc(label)}</a></li>`).join('')}</ul>
+        <h3>About</h3><p class="prewrap">${esc(item.about)||'Not provided'}</p><h3>Motivation</h3><p class="prewrap">${esc(item.motivation)}</p>
+      </div><div class="panel"><h2>Review</h2>
+        <form id="application-review" class="grid"><div class="field"><label>Internal notes</label><textarea name="internal_notes" maxlength="4000">${esc(item.internal_notes)}</textarea></div><div class="field"><label>Status</label><select name="status"><option value="">Keep current status</option><option value="under_review">Under review</option><option value="rejected">Rejected</option></select></div><div class="field"><label>Reason</label><input name="reason" minlength="3" maxlength="500" required></div><button ${writesEnabled?'':'disabled'}>Save review</button></form>
+        ${item.status==='approved'?`<p>Affiliate created: <a href="/operator/affiliates/${esc(item.affiliate_id)}">${esc(item.affiliate_id)}</a></p>`:`<hr><h2>Approve and activate V03</h2><form id="application-approve" class="grid"><div class="field"><label>Display name</label><input name="display_name" value="${esc(item.full_name)}" required maxlength="200"></div><div class="field"><label>Referral slug</label><input name="referral_slug" required pattern="[a-z0-9]+(?:-[a-z0-9]+)*" maxlength="80"></div><div class="field"><label>Coupon fallback (optional)</label><input name="coupon_code" pattern="[A-Za-z0-9_-]{2,100}"></div><div class="field"><label>Commission rate (%)</label><input name="commission_rate" type="number" min="0" max="100" step="0.01" value="5.00" required></div><div class="field"><label>Reason</label><input name="reason" minlength="3" maxlength="500" required></div><button ${writesEnabled?'':'disabled'}>Approve and create affiliate</button></form>`}
+      </div></section><section class="panel audit"><h2>Audit trail</h2>${audit.items.length?audit.items.map(row=>`<pre>${esc(row.action)} · ${esc(row.state)} · ${date(row.created_at)} · ${esc(row.actor_id)}</pre>`).join(''):'<p>No audit events.</p>'}</section>`;
+    document.querySelector('#application-review').addEventListener('submit', async event => {
+      event.preventDefault(); const form=new FormData(event.currentTarget); const nextStatus=String(form.get('status')||'')||undefined;
+      if(nextStatus==='rejected'&&!confirm('Reject this application? This action is audited.')) return;
+      const payload={internal_notes:String(form.get('internal_notes')||''),reason:form.get('reason'),idempotency_key:key('application-review')}; if(nextStatus) payload.status=nextStatus;
+      try{await api(`/affiliate-applications/${id}`,{method:'PATCH',body:JSON.stringify(payload)});notice('Application review saved.');await renderApplication(id);}catch(error){notice(`Review failed: ${error.message}`,true);}
+    });
+    const approve=document.querySelector('#application-approve'); if(approve) approve.addEventListener('submit',async event=>{
+      event.preventDefault();const form=new FormData(event.currentTarget);if(!confirm('Approve this application and create an active V03 affiliate?'))return;
+      const rate=Number(form.get('commission_rate'))/100;const coupon=String(form.get('coupon_code')||'').trim()||null;
+      try{const result=await api(`/affiliate-applications/${id}/approve`,{method:'POST',body:JSON.stringify({display_name:form.get('display_name'),referral_slug:form.get('referral_slug'),coupon_code:coupon,commission_rate:String(rate),reason:form.get('reason'),idempotency_key:key('application-approve')})});notice('Application approved and affiliate created.');location.assign(`/operator/affiliates/${result.affiliate.affiliate_id}`);}catch(error){notice(`Approval blocked: ${error.message}`,true);}
+    });
+  }
+
   async function renderNew() {
     app.innerHTML = `<div class="page-head"><div><div class="eyebrow">Affiliate administration</div><h1>New affiliate</h1></div></div>
       <section class="panel"><p>Add a unique referral slug, an existing zero-discount Woo coupon fallback, or both. No coupon is created here.</p>
@@ -198,6 +242,8 @@
     await loadSafeState();
     const parts=location.pathname.split('/').filter(Boolean);
     try {
+      if (parts[1]==='applications'&&parts.length===2) return renderApplications();
+      if (parts[1]==='applications'&&parts.length===3) return renderApplication(parts[2]);
       if (parts.length===2) return renderList();
       if (parts.length===3&&parts[2]==='new') return renderNew();
       const id=parts[2];

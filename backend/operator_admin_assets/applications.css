@@ -1,0 +1,12 @@
+textarea {
+  width: 100%; min-height: 8rem; padding: 12px; resize: vertical;
+  border: 1px solid var(--line); background: #0b0c0d; color: var(--text); font: inherit;
+}
+.split { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(320px, .8fr); gap: 20px; }
+.details { display: grid; grid-template-columns: minmax(7rem, auto) 1fr; gap: .65rem 1rem; }
+.details dt { color: var(--muted); text-transform: uppercase; letter-spacing: .12em; font-size: .72rem; }
+.details dd { margin: 0; overflow-wrap: anywhere; }
+.prewrap { white-space: pre-wrap; overflow-wrap: anywhere; }
+.status.under_review { color: var(--warn); }
+.status.rejected { color: var(--bad); }
+@media(max-width: 800px) { .split { grid-template-columns: 1fr; } }

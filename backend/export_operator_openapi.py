@@ -7,6 +7,9 @@ from operator_api import Aw26HardHide, Aw26ProductPatch, Rename
 from operator_affiliates import (AffiliateCreate, AffiliatePatch,
                                  CommissionMutation, CommissionSync,
                                  WithdrawalCreate, WithdrawalMutation)
+from operator_affiliate_applications import (
+    AffiliateApplicationApprove, AffiliateApplicationPatch,
+    AffiliateApplicationSubmit)
 from operator_auth import LoginBody
 from operator_orders import AdminOrderCreate, AdminOrderEmail
 
@@ -73,6 +76,12 @@ def contract():
         "WithdrawalCreate": embedded_model_schema(WithdrawalCreate, "WithdrawalCreate"),
         "WithdrawalMutation": embedded_model_schema(
             WithdrawalMutation, "WithdrawalMutation"),
+        "AffiliateApplicationSubmit": embedded_model_schema(
+            AffiliateApplicationSubmit, "AffiliateApplicationSubmit"),
+        "AffiliateApplicationPatch": embedded_model_schema(
+            AffiliateApplicationPatch, "AffiliateApplicationPatch"),
+        "AffiliateApplicationApprove": embedded_model_schema(
+            AffiliateApplicationApprove, "AffiliateApplicationApprove"),
         "AuthSession": {"type": "object", "required": [
             "authenticated", "email", "csrf_token", "expires_at"], "properties": {
                 "authenticated": {"type": "boolean"}, "email": {"type": "string"},
@@ -269,6 +278,37 @@ def contract():
         "AffiliateAudit": {"type": "object", "properties": {
             "items": {"type": "array", "items": {"type": "object"}},
             "page": {"type": "integer"}, "per_page": {"type": "integer"}}},
+        "AffiliateApplication": {"type": "object", "required": [
+            "application_id", "full_name", "email", "country", "status", "created_at"],
+            "properties": {
+                "application_id": {"type": "string", "format": "uuid"},
+                "full_name": {"type": "string"}, "email": {"type": "string", "format": "email"},
+                "country": {"type": "string", "pattern": "^[A-Z]{2}$"},
+                "instagram_url": {"type": ["string", "null"], "format": "uri"},
+                "tiktok_url": {"type": ["string", "null"], "format": "uri"},
+                "website_url": {"type": ["string", "null"], "format": "uri"},
+                "audience_size": {"type": ["integer", "null"]},
+                "about": {"type": ["string", "null"]}, "motivation": {"type": "string"},
+                "status": {"type": "string", "enum": [
+                    "pending", "under_review", "approved", "rejected"]},
+                "internal_notes": {"type": ["string", "null"]},
+                "affiliate_id": {"type": ["string", "null"], "format": "uuid"},
+                "created_at": {"type": "string", "format": "date-time"},
+                "updated_at": {"type": "string", "format": "date-time"}}},
+        "AffiliateApplicationList": {"type": "object", "properties": {
+            "items": {"type": "array", "items": {
+                "$ref": "#/components/schemas/AffiliateApplication"}},
+            "page": {"type": "integer"}, "per_page": {"type": "integer"}}},
+        "AffiliateApplicationSubmitResult": {"type": "object", "properties": {
+            "operation_id": {"type": "string", "format": "uuid"},
+            "application_id": {"type": "string", "format": "uuid"},
+            "status": {"type": "string", "const": "pending"},
+            "verified": {"type": "boolean"}, "replayed": {"type": "boolean"}}},
+        "AffiliateApplicationMutationResult": {"type": "object", "properties": {
+            "operation_id": {"type": "string", "format": "uuid"},
+            "verified": {"type": "boolean"}, "replayed": {"type": "boolean"},
+            "application": {"$ref": "#/components/schemas/AffiliateApplication"},
+            "affiliate": {"$ref": "#/components/schemas/Affiliate"}}},
         "PrintfulStatus": {"type": "object", "required": [
             "ok", "productTemplatesRead", "syncProductsRead"], "properties": {
                 "ok": {"type": "boolean"}, "productTemplatesRead": {"type": "boolean"},
@@ -469,6 +509,12 @@ def contract():
         {"name": "status", "in": "query", "schema": {
             "type": "string", "enum": ["pending", "available", "reversed", "reserved", "paid"]}},
     ]
+    application_filters = [
+        *pagination,
+        {"name": "status", "in": "query", "schema": {"type": "string", "enum": [
+            "pending", "under_review", "approved", "rejected"]}},
+        {"name": "search", "in": "query", "schema": {"type": "string", "maxLength": 100}},
+    ]
     paths: dict[str, dict[str, dict[str, Any]]] = {}
     for suffix, method, operation_id, response, parameters in [
         ("/status", "get", "getStatus", "Status", []),
@@ -490,6 +536,18 @@ def contract():
         ("/audit", "get", "getAudit", "Audit", pagination),
         ("/affiliates", "get", "getAffiliates", "AffiliateList", affiliate_filters),
         ("/affiliates", "post", "createAffiliate", "AffiliateMutationResult", []),
+        ("/affiliate-applications", "post", "submitAffiliateApplication",
+         "AffiliateApplicationSubmitResult", []),
+        ("/affiliate-applications", "get", "getAffiliateApplications",
+         "AffiliateApplicationList", application_filters),
+        ("/affiliate-applications/{id}", "get", "getAffiliateApplication",
+         "AffiliateApplication", affiliate_identifier),
+        ("/affiliate-applications/{id}/audit", "get", "getAffiliateApplicationAudit",
+         "AffiliateAudit", [*affiliate_identifier, *pagination]),
+        ("/affiliate-applications/{id}", "patch", "updateAffiliateApplication",
+         "AffiliateApplicationMutationResult", affiliate_identifier),
+        ("/affiliate-applications/{id}/approve", "post", "approveAffiliateApplication",
+         "AffiliateApplicationMutationResult", affiliate_identifier),
         ("/referrals/{slug}", "get", "resolveReferral", "ReferralResolution", [{
             "name": "slug", "in": "path", "required": True,
             "schema": {"type": "string", "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$",
@@ -581,6 +639,8 @@ def contract():
             "approveCommission": "CommissionMutation", "reverseCommission": "CommissionMutation",
             "approveWithdrawal": "WithdrawalMutation", "markWithdrawalPaid": "WithdrawalMutation",
             "cancelWithdrawal": "CommissionMutation",
+            "updateAffiliateApplication": "AffiliateApplicationPatch",
+            "approveAffiliateApplication": "AffiliateApplicationApprove",
         }
         if operation_id in affiliate_bodies:
             operation["description"] = (
@@ -590,6 +650,23 @@ def contract():
                 "schema": {"$ref": "#/components/schemas/" + affiliate_bodies[operation_id]}}}}
             if operation_id in {"createAffiliate", "createAffiliateWithdrawal"}:
                 operation["responses"]["201"] = operation["responses"].pop("200")
+        if operation_id == "submitAffiliateApplication":
+            operation["security"] = []
+            operation["description"] = (
+                "Public, server-proxied application intake. Requires the private signed proxy "
+                "contract, an idempotency key and database-backed rate limiting.")
+            operation["parameters"] = [
+                {"name": "Idempotency-Key", "in": "header", "required": True,
+                 "schema": {"type": "string"}},
+                {"name": "X-Lock-City-Application-Timestamp", "in": "header", "required": True,
+                 "schema": {"type": "string"}},
+                {"name": "X-Lock-City-Client-Fingerprint", "in": "header", "required": True,
+                 "schema": {"type": "string", "pattern": "^[a-f0-9]{64}$"}},
+                {"name": "X-Lock-City-Application-Signature", "in": "header", "required": True,
+                 "schema": {"type": "string", "pattern": "^[a-f0-9]{64}$"}}]
+            operation["requestBody"] = {"required": True, "content": {"application/json": {
+                "schema": {"$ref": "#/components/schemas/AffiliateApplicationSubmit"}}}}
+            operation["responses"]["201"] = operation["responses"].pop("200")
         if operation_id == "updateAw26Product":
             operation["description"] = (
                 "Controlled AW26 update restricted to the server-side WooCommerce product allowlist. "

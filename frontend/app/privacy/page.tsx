@@ -34,6 +34,7 @@ export default function PrivacyPage() {
           <li>Information submitted through contact forms</li><li>Customer support communications</li>
           <li>Newsletter or marketing preferences</li><li>Order-related information</li>
           <li>Information voluntarily provided when interacting with Lock City services</li>
+          <li>Affiliate application details, including promotion channels, audience information and application review status</li>
         </ul>
         <p>We ask users not to provide sensitive personal information unless it is necessary for a specific request.</p>
         <h3 className="pt-3 text-xs uppercase tracking-[0.2em] text-bone">Transaction and order information</h3>
@@ -68,6 +69,7 @@ export default function PrivacyPage() {
           <li>Prevent fraud, abuse, and security incidents</li><li>Maintain appropriate security</li>
           <li>Perform analytics and understand website usage</li>
           <li>Send marketing communications where permitted or where consent has been provided</li>
+          <li>Review and administer applications to the Lock City Affiliate Program</li>
           <li>Comply with legal, accounting, tax, or regulatory obligations</li>
           <li>Establish, exercise, or defend legal claims</li>
         </ul>

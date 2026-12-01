@@ -14,6 +14,7 @@ const COLUMNS = [
       { href: "/shipping", label: "Shipping", testid: "footer-shipping-link" },
       { href: "/returns", label: "Returns", testid: "footer-returns-link" },
       { href: "/contact", label: "Contact", testid: "footer-contact-link" },
+      { href: "/affiliates", label: "Become an Affiliate", testid: "footer-affiliates-link" },
     ],
   },
   {

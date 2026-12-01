@@ -21,7 +21,8 @@ def test_export_matches_routes_and_has_only_operator_endpoints():
                .replace("{catalog_product_id}", "{id}")
                .replace("{affiliate_id}", "{id}")
                .replace("{commission_id}", "{id}")
-               .replace("{withdrawal_id}", "{id}"), method.lower())
+               .replace("{withdrawal_id}", "{id}")
+               .replace("{application_id}", "{id}"), method.lower())
               for route in app.routes if route.path.startswith(("/api/operator/v1/", "/api/auth/"))
               for method in route.methods}
     exported = {(path, method) for path, operations in document["paths"].items() for method in operations}
@@ -42,11 +43,15 @@ def test_export_matches_routes_and_has_only_operator_endpoints():
         "getAffiliateCommissions", "syncAffiliateCommissions", "getAffiliateSummary",
         "createAffiliateWithdrawal", "getAffiliateWithdrawals", "approveCommission",
         "reverseCommission", "getAffiliateAudit", "approveWithdrawal",
-        "markWithdrawalPaid", "cancelWithdrawal"}
+        "markWithdrawalPaid", "cancelWithdrawal", "submitAffiliateApplication",
+        "getAffiliateApplications", "getAffiliateApplication",
+        "getAffiliateApplicationAudit", "updateAffiliateApplication",
+        "approveAffiliateApplication"}
     assert document["components"]["securitySchemes"]["OperatorBearer"] == {"type": "http", "scheme": "bearer"}
     assert document["components"]["securitySchemes"]["OperatorSession"]["in"] == "cookie"
     assert document["servers"] == [{"url": "https://lock-city-operator-api.onrender.com"}]
-    assert all(op["security"] == [{"OperatorBearer": []}]
+    assert all(op["security"] == ([] if op["operationId"] == "submitAffiliateApplication"
+                                  else [{"OperatorBearer": []}])
                for path, ops in document["paths"].items() if path.startswith("/api/operator/v1/")
                for op in ops.values())
     assert document["components"]["schemas"]["Rename"]["additionalProperties"] is False
