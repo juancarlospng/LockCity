@@ -1848,6 +1848,15 @@ def create_router(
         return JSONResponse(result, status_code=status_code,
                             headers={"Cache-Control": "no-store"})
 
+    @router.get("/affiliate-applications/public-status")
+    async def affiliate_application_public_status():
+        """Expose only the effective submission gate needed by the public UI."""
+        enabled = (os.getenv("AFFILIATE_APPLICATION_SUBMIT_ENABLED") == "true"
+                   and application_service is not None)
+        return JSONResponse(
+            {"submissions_enabled": enabled},
+            headers={"Cache-Control": "no-store"})
+
     @router.get("/affiliate-applications")
     async def list_affiliate_applications(request: Request):
         async def action():

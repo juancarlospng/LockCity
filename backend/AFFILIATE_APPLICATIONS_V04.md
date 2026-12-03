@@ -45,6 +45,7 @@ Use the same new random proxy secret in the two Preview deployments. Keep `OPERA
 - `POST /programs/apply` — canonical same-origin browser proxy
 - `POST /affiliates/apply` — compatibility alias for existing integrations
 - `POST /api/operator/v1/affiliate-applications` — signed server-to-server intake
+- `GET /api/operator/v1/affiliate-applications/public-status` — public boolean availability
 
 The public label is **Lock City Programs** and the primary CTA is **Apply to Join**.
 Internal models, Operator routes, environment variables and database tables retain
@@ -65,6 +66,8 @@ All administrative reads require the existing Operator session or bearer authori
 ## Rollback
 
 - Disable new submissions with `AFFILIATE_APPLICATION_SUBMIT_ENABLED=false`.
+- The public Programs UI reads the effective state from the public-status endpoint. Missing,
+  malformed or unreachable status fails closed and disables submission without exposing secrets.
 - Keep affiliate writes disabled.
 - Roll back the Preview deployment if UI or API behavior regresses.
 - Do not delete applications or affiliates. Reject an application or suspend a mistakenly created affiliate through audited administrative operations.

@@ -304,6 +304,9 @@ def contract():
             "application_id": {"type": "string", "format": "uuid"},
             "status": {"type": "string", "const": "pending"},
             "verified": {"type": "boolean"}, "replayed": {"type": "boolean"}}},
+        "AffiliateApplicationPublicStatus": {"type": "object", "required": [
+            "submissions_enabled"], "properties": {
+                "submissions_enabled": {"type": "boolean"}}},
         "AffiliateApplicationMutationResult": {"type": "object", "properties": {
             "operation_id": {"type": "string", "format": "uuid"},
             "verified": {"type": "boolean"}, "replayed": {"type": "boolean"},
@@ -536,6 +539,8 @@ def contract():
         ("/audit", "get", "getAudit", "Audit", pagination),
         ("/affiliates", "get", "getAffiliates", "AffiliateList", affiliate_filters),
         ("/affiliates", "post", "createAffiliate", "AffiliateMutationResult", []),
+        ("/affiliate-applications/public-status", "get",
+         "getAffiliateApplicationPublicStatus", "AffiliateApplicationPublicStatus", []),
         ("/affiliate-applications", "post", "submitAffiliateApplication",
          "AffiliateApplicationSubmitResult", []),
         ("/affiliate-applications", "get", "getAffiliateApplications",
@@ -667,6 +672,11 @@ def contract():
             operation["requestBody"] = {"required": True, "content": {"application/json": {
                 "schema": {"$ref": "#/components/schemas/AffiliateApplicationSubmit"}}}}
             operation["responses"]["201"] = operation["responses"].pop("200")
+        if operation_id == "getAffiliateApplicationPublicStatus":
+            operation["security"] = []
+            operation["description"] = (
+                "Public, cache-disabled boolean availability derived from the effective Operator "
+                "submission flag. Missing configuration remains disabled and no secrets are exposed.")
         if operation_id == "updateAw26Product":
             operation["description"] = (
                 "Controlled AW26 update restricted to the server-side WooCommerce product allowlist. "

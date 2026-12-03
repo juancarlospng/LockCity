@@ -2249,6 +2249,106 @@
         }
       }
     },
+    "/api/operator/v1/affiliate-applications/public-status": {
+      "get": {
+        "operationId": "getAffiliateApplicationPublicStatus",
+        "security": [],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AffiliateApplicationPublicStatus"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid input",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Writes disabled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Product not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Version conflict, idempotency conflict or operation busy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Body too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "WooCommerce or verification error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Not configured, unavailable or uncertain outcome",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "description": "Public, cache-disabled boolean availability derived from the effective Operator submission flag. Missing configuration remains disabled and no secrets are exposed."
+      }
+    },
     "/api/operator/v1/affiliate-applications": {
       "post": {
         "operationId": "submitAffiliateApplication",
@@ -8698,6 +8798,17 @@
             "type": "boolean"
           },
           "replayed": {
+            "type": "boolean"
+          }
+        }
+      },
+      "AffiliateApplicationPublicStatus": {
+        "type": "object",
+        "required": [
+          "submissions_enabled"
+        ],
+        "properties": {
+          "submissions_enabled": {
             "type": "boolean"
           }
         }

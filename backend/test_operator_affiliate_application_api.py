@@ -102,6 +102,35 @@ def test_public_submission_requires_enablement_and_valid_signature(monkeypatch):
     assert len(service.submits) == 1
 
 
+def test_public_submission_status_uses_effective_flag_and_fails_closed(monkeypatch):
+    app, _ = build(monkeypatch)
+    monkeypatch.delenv("AFFILIATE_APPLICATION_SUBMIT_ENABLED", raising=False)
+    unknown = call(app, "GET", "/affiliate-applications/public-status")
+    assert unknown.status_code == 200
+    assert unknown.json() == {"submissions_enabled": False}
+    assert unknown.headers["cache-control"] == "no-store"
+
+    monkeypatch.setenv("AFFILIATE_APPLICATION_SUBMIT_ENABLED", "false")
+    disabled = call(app, "GET", "/affiliate-applications/public-status")
+    assert disabled.status_code == 200
+    assert disabled.json() == {"submissions_enabled": False}
+
+    monkeypatch.setenv("AFFILIATE_APPLICATION_SUBMIT_ENABLED", "true")
+    enabled = call(app, "GET", "/affiliate-applications/public-status")
+    assert enabled.status_code == 200
+    assert enabled.json() == {"submissions_enabled": True}
+
+
+def test_public_submission_status_requires_configured_service(monkeypatch):
+    monkeypatch.setenv("AFFILIATE_APPLICATION_SUBMIT_ENABLED", "true")
+    monkeypatch.setenv("OPERATOR_API_TOKEN", TOKEN)
+    app = FastAPI()
+    app.include_router(create_router(OperatorStore()))
+    response = call(app, "GET", "/affiliate-applications/public-status")
+    assert response.status_code == 200
+    assert response.json() == {"submissions_enabled": False}
+
+
 def test_admin_application_reads_require_auth_and_mutations_require_write_flag(monkeypatch):
     app, service = build(monkeypatch)
     assert call(app, "GET", "/affiliate-applications").status_code == 401

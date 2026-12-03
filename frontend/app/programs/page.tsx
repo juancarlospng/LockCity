@@ -1,5 +1,8 @@
 import { AffiliateApplicationForm } from "@/components/AffiliateApplicationForm";
+import { affiliateApplicationsEnabled } from "@/lib/affiliate-applications";
 import { pageMetadata } from "@/lib/seo";
+
+export const dynamic = "force-dynamic";
 
 export const metadata = pageMetadata({
   title: "Lock City Programs",
@@ -7,7 +10,8 @@ export const metadata = pageMetadata({
   path: "/programs",
 });
 
-export default function ProgramsPage() {
+export default async function ProgramsPage() {
+  const submissionsEnabled = await affiliateApplicationsEnabled();
   return (
     <div className="min-h-screen border-b border-graphite pt-24 sm:pt-28">
       <section className="border-b border-graphite px-4 py-14 sm:px-8 sm:py-20 lg:px-12">
@@ -32,7 +36,9 @@ export default function ProgramsPage() {
           <p className="text-[10px] uppercase tracking-[0.3em] text-steel">Apply to Join</p>
           <p className="mt-5 max-w-sm text-xs leading-6 text-steel">Required fields are marked. Provide at least one channel where you plan to introduce Lock City.</p>
         </aside>
-        <div className="px-4 py-10 sm:px-8 lg:px-12 lg:py-16"><AffiliateApplicationForm /></div>
+        <div className="px-4 py-10 sm:px-8 lg:px-12 lg:py-16">
+          <AffiliateApplicationForm submissionsEnabled={submissionsEnabled} />
+        </div>
       </section>
     </div>
   );

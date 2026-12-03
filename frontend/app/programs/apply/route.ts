@@ -29,7 +29,15 @@ export async function POST(request: NextRequest) {
   try {
     const response = await fetch(`${base.replace(/\/$/, "")}/api/operator/v1/affiliate-applications`, { method: "POST", headers, body: raw, cache: "no-store", signal: AbortSignal.timeout(12_000) });
     const body = await response.json().catch(() => ({ error: "invalid_operator_response" }));
-    const exposed = body.error === "APPLICATION_ALREADY_EXISTS" ? "application_already_exists" : body.error === "APPLICATION_RATE_LIMITED" ? "rate_limited" : response.ok ? undefined : "application_failed";
+    const exposed = body.error === "APPLICATION_ALREADY_EXISTS"
+      ? "application_already_exists"
+      : body.error === "APPLICATION_RATE_LIMITED"
+        ? "rate_limited"
+        : body.error === "AFFILIATE_APPLICATION_SUBMISSIONS_DISABLED"
+          ? "applications_unavailable"
+          : response.ok
+            ? undefined
+            : "application_failed";
     return Response.json(response.ok ? { received: true } : { error: exposed }, { status: response.status, headers: { "Cache-Control": "no-store" } });
   } catch { return Response.json({ error: "applications_unavailable" }, { status: 503 }); }
 }

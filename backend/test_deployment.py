@@ -66,6 +66,7 @@ def test_independent_app_exposes_only_requested_routes():
         ("/api/operator/v1/affiliates", "POST"),
         ("/api/operator/v1/affiliate-applications", "GET"),
         ("/api/operator/v1/affiliate-applications", "POST"),
+        ("/api/operator/v1/affiliate-applications/public-status", "GET"),
         ("/api/operator/v1/affiliate-applications/{application_id}", "GET"),
         ("/api/operator/v1/affiliate-applications/{application_id}", "PATCH"),
         ("/api/operator/v1/affiliate-applications/{application_id}/audit", "GET"),

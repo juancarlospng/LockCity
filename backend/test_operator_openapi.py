@@ -44,14 +44,17 @@ def test_export_matches_routes_and_has_only_operator_endpoints():
         "createAffiliateWithdrawal", "getAffiliateWithdrawals", "approveCommission",
         "reverseCommission", "getAffiliateAudit", "approveWithdrawal",
         "markWithdrawalPaid", "cancelWithdrawal", "submitAffiliateApplication",
+        "getAffiliateApplicationPublicStatus",
         "getAffiliateApplications", "getAffiliateApplication",
         "getAffiliateApplicationAudit", "updateAffiliateApplication",
         "approveAffiliateApplication"}
     assert document["components"]["securitySchemes"]["OperatorBearer"] == {"type": "http", "scheme": "bearer"}
     assert document["components"]["securitySchemes"]["OperatorSession"]["in"] == "cookie"
     assert document["servers"] == [{"url": "https://lock-city-operator-api.onrender.com"}]
-    assert all(op["security"] == ([] if op["operationId"] == "submitAffiliateApplication"
-                                  else [{"OperatorBearer": []}])
+    public_operations = {
+        "submitAffiliateApplication", "getAffiliateApplicationPublicStatus"}
+    assert all(op["security"] == (
+        [] if op["operationId"] in public_operations else [{"OperatorBearer": []}])
                for path, ops in document["paths"].items() if path.startswith("/api/operator/v1/")
                for op in ops.values())
     assert document["components"]["schemas"]["Rename"]["additionalProperties"] is False
