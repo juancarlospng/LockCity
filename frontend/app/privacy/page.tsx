@@ -69,7 +69,7 @@ export default function PrivacyPage() {
           <li>Prevent fraud, abuse, and security incidents</li><li>Maintain appropriate security</li>
           <li>Perform analytics and understand website usage</li>
           <li>Send marketing communications where permitted or where consent has been provided</li>
-          <li>Review and administer applications to the Lock City Affiliate Program</li>
+          <li>Review and administer applications to Lock City Programs</li>
           <li>Comply with legal, accounting, tax, or regulatory obligations</li>
           <li>Establish, exercise, or defend legal claims</li>
         </ul>

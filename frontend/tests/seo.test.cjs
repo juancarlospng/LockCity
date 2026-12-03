@@ -70,7 +70,7 @@ test('robots blocks the entire QA storefront while indexing is disabled', () => 
 test('sitemap is empty in QA and retains launch entries for future indexing', () => {
   const sitemap = read('app/sitemap.ts');
   assert.match(sitemap, /if \(!seoIndexingEnabled\(\)\) return \[\]/);
-  for (const route of ['/shop', '/shipping', '/returns', '/contact', '/privacy', '/terms']) {
+  for (const route of ['/shop', '/shipping', '/returns', '/contact', '/programs', '/privacy', '/terms']) {
     assert.match(sitemap, new RegExp(`"${route}"`));
   }
   assert.match(sitemap, /commerce\.getProducts\(\)/);
@@ -78,7 +78,7 @@ test('sitemap is empty in QA and retains launch entries for future indexing', ()
   assert.match(sitemap, /coreProducts\(allProducts\)\.length > 0/);
   assert.match(sitemap, /activeDropProducts\(allProducts\)\.length > 0/);
   assert.match(sitemap, /\/product\/\$\{encodeURIComponent\(product\.slug\)\}/);
-  for (const route of ['/city', '/checkout', '/order-confirmation', '/join/confirmed']) {
+  for (const route of ['/affiliates', '/city', '/checkout', '/order-confirmation', '/join/confirmed']) {
     assert.doesNotMatch(sitemap, new RegExp(route));
   }
 });

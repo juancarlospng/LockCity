@@ -1,10 +1,10 @@
-# Lock City V04 affiliate applications
+# Lock City V04 applications and public Programs branding
 
 V04 adds a public application intake to the existing Operator and V03 affiliate model. It does not create an affiliate when a public form is submitted.
 
 ## Architecture
 
-1. The browser submits to the same-origin Next.js route `POST /affiliates/apply`.
+1. The browser submits to the same-origin Next.js route `POST /programs/apply`.
 2. The Next.js server validates origin and body size, hashes the client network identifier, and signs the exact body.
 3. Operator verifies the time-bound signature, validates the complete schema, applies a database-backed rate limit, reserves an idempotent audit operation, and writes a `pending` application.
 4. Authenticated Operator users can review the application at `/operator/applications`.
@@ -38,10 +38,17 @@ Frontend Preview:
 
 Use the same new random proxy secret in the two Preview deployments. Keep `OPERATOR_AFFILIATE_WRITE_ENABLED=false` except during an explicitly authorized administrative approval test.
 
-## Public contract
+## Public contract and branding
 
-- `POST /affiliates/apply` — same-origin browser proxy
+- `GET /programs` — public **Lock City Programs** application experience
+- `GET /affiliates` — permanent compatibility redirect to `/programs`
+- `POST /programs/apply` — canonical same-origin browser proxy
+- `POST /affiliates/apply` — compatibility alias for existing integrations
 - `POST /api/operator/v1/affiliate-applications` — signed server-to-server intake
+
+The public label is **Lock City Programs** and the primary CTA is **Apply to Join**.
+Internal models, Operator routes, environment variables and database tables retain
+the technical `affiliate` terminology.
 
 Duplicate normalized emails return `APPLICATION_ALREADY_EXISTS`. A fingerprint may attempt at most five submissions per UTC hour. Raw IP addresses are never stored.
 

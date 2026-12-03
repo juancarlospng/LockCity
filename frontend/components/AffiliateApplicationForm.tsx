@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { FormEvent, useRef, useState } from "react";
 
-const SUCCESS = "Thank you for applying to the Lock City Affiliate Program. Your application has been received and will be reviewed by our team.";
+const SUCCESS = "Thank you for applying to Lock City Programs. Your application has been received and will be reviewed by our team.";
 
 type State = "idle" | "loading" | "success" | "error";
 
@@ -31,7 +31,7 @@ export function AffiliateApplicationForm() {
       company: value("company"),
     };
     try {
-      const response = await fetch("/affiliates/apply", {
+      const response = await fetch("/programs/apply", {
         method: "POST", headers: { "Content-Type": "application/json", "Idempotency-Key": key.current },
         body: JSON.stringify(payload), credentials: "same-origin",
       });
@@ -64,8 +64,8 @@ export function AffiliateApplicationForm() {
       <label className="text-[10px] uppercase tracking-[0.2em] text-steel">About you<textarea className={`${field} min-h-28 resize-y`} name="about" maxLength={2000} /></label>
       <label className="text-[10px] uppercase tracking-[0.2em] text-steel">Why do you want to work with Lock City? *<textarea className={`${field} min-h-40 resize-y`} name="motivation" required minLength={20} maxLength={3000} /></label>
       <label className="hidden" aria-hidden="true">Company<input name="company" tabIndex={-1} autoComplete="off" /></label>
-      <label className="flex items-start gap-3 text-xs leading-6 text-steel"><input className="mt-1 h-4 w-4 accent-white" name="privacy_accepted" type="checkbox" required /><span>I agree that Lock City may process my application information for affiliate-program review as described in the <Link className="text-bone underline underline-offset-4" href="/privacy">Privacy Policy</Link>. *</span></label>
-      <button className="border border-bone bg-bone px-6 py-4 text-xs font-bold uppercase tracking-[0.24em] text-bg transition-colors hover:bg-transparent hover:text-bone disabled:cursor-wait disabled:opacity-50" disabled={state === "loading"} type="submit">{state === "loading" ? "Submitting…" : "Submit application"}</button>
+      <label className="flex items-start gap-3 text-xs leading-6 text-steel"><input className="mt-1 h-4 w-4 accent-white" name="privacy_accepted" type="checkbox" required /><span>I agree that Lock City may process my application information for program review as described in the <Link className="text-bone underline underline-offset-4" href="/privacy">Privacy Policy</Link>. *</span></label>
+      <button className="border border-bone bg-bone px-6 py-4 text-xs font-bold uppercase tracking-[0.24em] text-bg transition-colors hover:bg-transparent hover:text-bone disabled:cursor-wait disabled:opacity-50" disabled={state === "loading"} type="submit">{state === "loading" ? "Submitting…" : "Apply to Join"}</button>
       <p className={state === "error" ? "text-sm text-red-300" : "text-sm leading-7 text-bone"} role="status" aria-live="polite">{message}</p>
     </form>
   );
