@@ -87,9 +87,10 @@ test('paid cart cleanup requires the signed server result and is idempotent', ()
 
 test('checkout protects the PayPal handoff from a double click', () => {
   const source = readFileSync(join(__dirname, '../components/CheckoutForm.tsx'), 'utf8');
-  assert.match(source, /if \(!prepared\?\.executionEnabled \|\| mutationActive\.current\) return/);
-  assert.match(source, /mutationActive\.current = true;[\s\S]{0,600}client\.executePayPal\(paymentMethod, getAttribution\(\), proof\)/);
-  assert.match(source, /disabled=\{busy\}/);
+  assert.match(source, /paymentExecutionActive\.current/);
+  assert.match(source, /if \(!prepared\?\.executionEnabled \|\| paymentExecutionActive\.current \|\| phase !== "idle"\) return/);
+  assert.match(source, /runOperation\([\s\S]{0,200}"executing_payment"[\s\S]{0,200}client\.executePayPal\(paymentMethod, getAttribution\(\), proof\)/);
+  assert.match(source, /disabled=\{busy \|\| phoneMissing/);
 });
 
 test('WordPress bridge secret settings are admin-only, nonce-protected and never prefilled', () => {

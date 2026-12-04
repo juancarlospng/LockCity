@@ -75,8 +75,14 @@ management is available.
 4. PayPal returns to WooCommerce first. The versioned WordPress bridge validates
    the real order and payment and posts a one-time opaque code to V2; V2 never
    trusts browser query parameters as proof of payment.
+
 5. WooCommerce webhooks → backend `/api/webhooks/woocommerce` → MongoDB
    (now) → n8n/Supabase sync (P1).
+
+Checkout cart mutations are serialized in one browser queue shared by the cart
+drawer and checkout. Address revisions are debounced, pending revisions are
+coalesced, stale responses are ignored, and each request has a bounded timeout.
+See `CHECKOUT-QA.md` for the permanent release gate and E2E requirements.
 
 ## Three.js performance
 

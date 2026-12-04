@@ -511,11 +511,15 @@ export function parsePreparation(payload: unknown, expectedMethod: PayPalPayment
 }
 
 export class WooCheckoutClient {
-  constructor(private readonly fetcher: Fetcher = (input, init) => fetch(input, init)) {}
+  constructor(
+    private readonly fetcher: Fetcher = (input, init) => fetch(input, init),
+    private readonly requestTimeoutMs = 20_000,
+  ) {}
 
   async startFreshSession(): Promise<void> {
     const response = await this.fetcher("/checkout/fresh-session", {
       method: "POST", credentials: "same-origin", cache: "no-store",
+      signal: AbortSignal.timeout(this.requestTimeoutMs),
     });
     const payload = await response.json().catch(() => null);
     if (!response.ok) {
@@ -533,9 +537,14 @@ export class WooCheckoutClient {
         cache: "no-store",
         headers: body === undefined ? undefined : { "Content-Type": "application/json" },
         body: body === undefined ? undefined : JSON.stringify(body),
+        signal: AbortSignal.timeout(this.requestTimeoutMs),
       });
-    } catch {
-      throw new CartApiError("Could not reach WooCommerce.");
+    } catch (error) {
+      const timedOut = error instanceof DOMException
+        && (error.name === "TimeoutError" || error.name === "AbortError");
+      throw new CartApiError(timedOut
+        ? "WooCommerce took too long to respond. Your cart is safe; try again."
+        : "Could not reach WooCommerce.", timedOut ? 504 : 502, timedOut ? "woocommerce_timeout" : "network");
     }
     const payload = response.status === 204 ? null : await response.json().catch(() => null);
     if (!response.ok) {

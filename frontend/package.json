@@ -67,8 +67,9 @@
     "zod": "3.24.4"
   },
   "scripts": {
-    "test": "node --test tests/commerce.test.cjs tests/operator-commerce.test.cjs tests/variant-selection.test.cjs tests/cart.test.cjs tests/checkout.test.cjs tests/referral.test.cjs tests/return-bridge.test.cjs tests/publication.test.cjs tests/newsletter.test.cjs tests/seo.test.cjs tests/merchandising.test.cjs tests/product-ui.test.cjs tests/product-content.test.cjs tests/affiliate-applications.test.cjs",
+    "test": "node --test tests/commerce.test.cjs tests/operator-commerce.test.cjs tests/variant-selection.test.cjs tests/cart.test.cjs tests/checkout.test.cjs tests/checkout-stability.test.cjs tests/referral.test.cjs tests/return-bridge.test.cjs tests/publication.test.cjs tests/newsletter.test.cjs tests/seo.test.cjs tests/merchandising.test.cjs tests/product-ui.test.cjs tests/product-content.test.cjs tests/affiliate-applications.test.cjs",
     "test:catalog": "node --test tests/commerce.test.cjs tests/variant-selection.test.cjs",
+    "test:e2e": "playwright test",
     "typecheck": "tsc --noEmit",
     "start": "next dev -H 0.0.0.0 -p 3000",
     "build": "next build",
@@ -87,6 +88,7 @@
     ]
   },
   "devDependencies": {
+    "@playwright/test": "1.65.2",
     "@babel/plugin-proposal-private-property-in-object": "7.21.11",
     "@craco/craco": "7.1.0",
     "@emergentbase/visual-edits": "https://assets.emergent.sh/npm/emergentbase-visual-edits-1.0.13.tgz",

@@ -5,6 +5,7 @@ import type { Product, ProductVariant } from "./types";
 import { CartRequestEpoch, WooCartClient, buildAddItemPayload, cartErrorMessage, emptyCart, type CartSnapshot } from "./cart-core";
 import { addToCart as trackAddToCart, removeFromCart as trackRemoveFromCart, viewCart } from "./analytics";
 import { mixedCartViolation, preorderSalesViolation } from "./preorder";
+import { checkoutOperationQueue } from "./checkout-orchestrator";
 
 interface CartContextValue extends CartSnapshot {
   isOpen: boolean;
@@ -56,8 +57,9 @@ export function CartProvider({ children }: { children: ReactNode }) {
     setError(undefined);
     requestEpoch.current.invalidate();
     try {
-      const next = await operation();
+      const next = await checkoutOperationQueue.run(operation);
       setCart(next);
+      window.dispatchEvent(new CustomEvent("lock-city-cart-changed"));
       return next;
     } catch (cause) {
       setError(cartErrorMessage(cause));

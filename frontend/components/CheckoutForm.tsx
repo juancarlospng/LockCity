@@ -3,7 +3,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { useCart } from "@/lib/cart";
 import { cartErrorMessage } from "@/lib/cart-core";
 import {
   buildCustomerPayload,
@@ -13,6 +12,7 @@ import {
   shippingRatesMatchAddress,
   WooCheckoutClient,
   type CheckoutAddress,
+  type CheckoutCustomerPayload,
   type CheckoutPreparation,
   type CheckoutSnapshot,
   type PayPalPaymentMethod,
@@ -20,6 +20,7 @@ import {
   type TimedRecaptchaProof,
   type WooCountry,
 } from "@/lib/checkout-core";
+import { checkoutOperationQueue, LatestCheckoutIntent } from "@/lib/checkout-orchestrator";
 import { CheckoutRecaptcha } from "@/components/CheckoutRecaptcha";
 import { checkoutHrefForEnvironment } from "@/lib/staging-aw26";
 import { formatPrice } from "@/lib/utils";
@@ -33,6 +34,8 @@ const blankAddress = (country = "US"): CheckoutAddress => ({
 });
 
 type AddressKey = keyof CheckoutAddress;
+type CheckoutPhase = "idle" | "refreshing_cart" | "syncing_address" | "selecting_shipping" | "preparing_payment" | "executing_payment";
+type PendingCustomerSync = { fingerprint: string; payload: CheckoutCustomerPayload };
 
 function sameDeliveryAddress(billing: CheckoutAddress, shipping: CheckoutAddress): boolean {
   return ["first_name", "last_name", "company", "address_1", "address_2", "city", "state", "postcode", "country"]
@@ -73,6 +76,13 @@ function selectedShippingIsReady(checkout: CheckoutSnapshot): boolean {
   if (!checkout.needsShipping) return true;
   return checkout.shippingPackages.length > 0
     && checkout.shippingPackages.every((pkg) => pkg.rates.some((rate) => rate.selected));
+}
+
+function preferredShippingRate(rates: CheckoutSnapshot["shippingPackages"][number]["rates"]) {
+  const standard = rates.find((rate) => /standard|economy/i.test(`${rate.methodId} ${rate.rateId} ${rate.name}`));
+  return standard ?? rates.reduce((best, candidate) => (
+    candidate.price + candidate.taxes < best.price + best.taxes ? candidate : best
+  ));
 }
 
 function VisaMark() {
@@ -206,24 +216,32 @@ function AddressFields({
 export function CheckoutForm() {
   const client = useMemo(() => new WooCheckoutClient(), []);
   const searchParams = useSearchParams();
-  const { refreshCart } = useCart();
   const [checkout, setCheckout] = useState<CheckoutSnapshot>();
   const [countries, setCountries] = useState<WooCountry[]>([]);
   const [billing, setBilling] = useState<CheckoutAddress>(blankAddress());
   const [shipping, setShipping] = useState<CheckoutAddress>(blankAddress());
   const [shippingSame, setShippingSame] = useState(true);
   const [error, setError] = useState<string>();
-  const [busy, setBusy] = useState(false);
+  const [phase, setPhase] = useState<CheckoutPhase>("idle");
   const [prepared, setPrepared] = useState<CheckoutPreparation>();
   const [recaptcha, setRecaptcha] = useState<TimedRecaptchaProof>();
   const [recaptchaRefreshKey, setRecaptchaRefreshKey] = useState(0);
-  const paymentMethod: PayPalPaymentMethod = "PAYPAL_STANDARD_CARD";
+  const [paymentMethod, setPaymentMethod] = useState<PayPalPaymentMethod>("PAYPAL_STANDARD_CARD");
   const [syncedCustomerFingerprint, setSyncedCustomerFingerprint] = useState<string>();
-  const mutationActive = useRef(false);
-  const customerUpdateAttemptRef = useRef<string | undefined>(undefined);
-  const preparationKeyRef = useRef<string | undefined>(undefined);
+  const operationIdRef = useRef(0);
+  const paymentExecutionActive = useRef(false);
+  const pendingCustomerSyncRef = useRef<PendingCustomerSync | undefined>(undefined);
+  const customerSyncDrainActiveRef = useRef(false);
+  const failedCustomerFingerprintRef = useRef<string | undefined>(undefined);
+  const scheduledCustomerFingerprintRef = useRef<string | undefined>(undefined);
+  const latestCustomerFingerprintRef = useRef("");
+  const preparationIntentRef = useRef(new LatestCheckoutIntent());
+  const preparationAttemptKeyRef = useRef<string | undefined>(undefined);
   const autoSelectedRateRef = useRef<string | undefined>(undefined);
   const freshSessionStarted = useRef(false);
+  const delivery = shippingSame ? { ...billing, email: "" } : shipping;
+  const currentCustomerFingerprint = customerFingerprint(billing, delivery);
+  latestCustomerFingerprintRef.current = currentCustomerFingerprint;
 
   const resetRecaptcha = useCallback(() => {
     setRecaptcha(undefined);
@@ -231,6 +249,12 @@ export function CheckoutForm() {
   }, []);
   const receiveRecaptchaProof = useCallback((proof?: RecaptchaProof) => {
     setRecaptcha(proof ? { proof, receivedAt: Date.now() } : undefined);
+  }, []);
+
+  const invalidatePaymentPreparation = useCallback(() => {
+    preparationIntentRef.current.invalidate();
+    preparationAttemptKeyRef.current = undefined;
+    setPrepared(undefined);
   }, []);
 
   useEffect(() => {
@@ -279,37 +303,89 @@ export function CheckoutForm() {
     return () => { active = false; };
   }, [client, searchParams]);
 
-  const mutate = async (operation: () => Promise<CheckoutSnapshot>, onSuccess?: (next: CheckoutSnapshot) => void) => {
-    if (mutationActive.current) return;
-    mutationActive.current = true;
-    setBusy(true);
-    setError(undefined);
-    resetRecaptcha();
-    preparationKeyRef.current = undefined;
-    setPrepared(undefined);
+  const runOperation = useCallback(async <T,>(nextPhase: CheckoutPhase, operation: () => Promise<T>): Promise<T> => {
+    const operationId = ++operationIdRef.current;
+    setPhase(nextPhase);
     try {
-      const next = await operation();
+      return await checkoutOperationQueue.run(operation);
+    } finally {
+      if (operationIdRef.current === operationId) setPhase("idle");
+    }
+  }, []);
+
+  useEffect(() => {
+    const refreshAfterCartChange = () => {
+      invalidatePaymentPreparation();
+      resetRecaptcha();
+      void runOperation("refreshing_cart", () => client.getCart())
+        .then(setCheckout)
+        .catch((cause) => setError(cartErrorMessage(cause)));
+    };
+    window.addEventListener("lock-city-cart-changed", refreshAfterCartChange);
+    return () => window.removeEventListener("lock-city-cart-changed", refreshAfterCartChange);
+  }, [client, invalidatePaymentPreparation, resetRecaptcha, runOperation]);
+
+  const drainCustomerSync = useCallback(async () => {
+    if (customerSyncDrainActiveRef.current) return;
+    customerSyncDrainActiveRef.current = true;
+    try {
+      while (pendingCustomerSyncRef.current) {
+        const pending = pendingCustomerSyncRef.current;
+        pendingCustomerSyncRef.current = undefined;
+        resetRecaptcha();
+        invalidatePaymentPreparation();
+        setError(undefined);
+        autoSelectedRateRef.current = undefined;
+        try {
+          const next = await runOperation("syncing_address", () => client.updateCustomer(pending.payload));
+          if (latestCustomerFingerprintRef.current === pending.fingerprint) {
+            failedCustomerFingerprintRef.current = undefined;
+            setCheckout(next);
+            setSyncedCustomerFingerprint(pending.fingerprint);
+          }
+        } catch (cause) {
+          if (latestCustomerFingerprintRef.current === pending.fingerprint) {
+            failedCustomerFingerprintRef.current = pending.fingerprint;
+            setError(cartErrorMessage(cause));
+          }
+        }
+      }
+    } finally {
+      customerSyncDrainActiveRef.current = false;
+    }
+  }, [client, invalidatePaymentPreparation, resetRecaptcha, runOperation]);
+
+  const requestCustomerSync = useCallback((pending: PendingCustomerSync) => {
+    pendingCustomerSyncRef.current = pending;
+    void drainCustomerSync();
+  }, [drainCustomerSync]);
+
+  const mutate = useCallback(async (
+    operation: () => Promise<CheckoutSnapshot>,
+    onSuccess?: (next: CheckoutSnapshot) => void,
+  ) => {
+    resetRecaptcha();
+    invalidatePaymentPreparation();
+    setError(undefined);
+    try {
+      const next = await runOperation("selecting_shipping", operation);
       setCheckout(next);
       onSuccess?.(next);
-      await refreshCart().catch(() => undefined);
     } catch (cause) {
       setError(cartErrorMessage(cause));
-    } finally {
-      mutationActive.current = false;
-      setBusy(false);
     }
-  };
+  }, [invalidatePaymentPreparation, resetRecaptcha, runOperation]);
 
   const changeBilling = (name: AddressKey, value: string) => {
     resetRecaptcha();
-    preparationKeyRef.current = undefined;
-    setPrepared(undefined);
+    invalidatePaymentPreparation();
+    failedCustomerFingerprintRef.current = undefined;
     setBilling((current) => ({ ...current, [name]: value }));
   };
   const changeShipping = (name: AddressKey, value: string) => {
     resetRecaptcha();
-    preparationKeyRef.current = undefined;
-    setPrepared(undefined);
+    invalidatePaymentPreparation();
+    failedCustomerFingerprintRef.current = undefined;
     setShipping((current) => ({ ...current, [name]: value }));
   };
   const phoneMissing = !billing.phone?.trim();
@@ -322,9 +398,8 @@ export function CheckoutForm() {
   };
 
   const continueToSecurePayment = async () => {
-    if (!prepared?.executionEnabled || mutationActive.current) return;
-    mutationActive.current = true;
-    setBusy(true);
+    if (!prepared?.executionEnabled || paymentExecutionActive.current || phase !== "idle") return;
+    paymentExecutionActive.current = true;
     setError(undefined);
     try {
       validateCurrentAddresses();
@@ -333,17 +408,18 @@ export function CheckoutForm() {
       }
       const proof = requireFreshRecaptchaProof(recaptcha);
       resetRecaptcha();
-      window.location.assign(await client.executePayPal(paymentMethod, getAttribution(), proof));
+      const redirect = await runOperation(
+        "executing_payment",
+        () => client.executePayPal(paymentMethod, getAttribution(), proof),
+      );
+      window.location.assign(redirect);
     }
     catch (cause) {
       setError(cartErrorMessage(cause));
-      setBusy(false);
-      mutationActive.current = false;
+      paymentExecutionActive.current = false;
     }
   };
 
-  const delivery = shippingSame ? { ...billing, email: "" } : shipping;
-  const currentCustomerFingerprint = customerFingerprint(billing, delivery);
   let addressesReady = false;
   try {
     ensureKnownRegion(billing, countries, "billing");
@@ -355,75 +431,69 @@ export function CheckoutForm() {
   }
   const customerSynced = syncedCustomerFingerprint === currentCustomerFingerprint;
   const shippingDestinationMatches = checkout ? shippingRatesMatchAddress(checkout, delivery) : false;
-  const shippingRatesVisible = addressesReady && customerSynced && shippingDestinationMatches;
+  const shippingRatesVisible = addressesReady && customerSynced && Boolean(checkout)
+    && (shippingDestinationMatches || (checkout!.hasCalculatedShipping && checkout!.shippingPackages.length === 0));
   const shippingReady = checkout ? shippingRatesVisible && selectedShippingIsReady(checkout) : false;
+  const shippingUnavailable = shippingRatesVisible && checkout?.needsShipping === true
+    && checkout.shippingPackages.length === 0;
+  const customerSyncFailed = failedCustomerFingerprintRef.current === currentCustomerFingerprint;
+  const busy = phase !== "idle";
   const preparationKey = checkout
     ? `${currentCustomerFingerprint}|${checkout.expectedTotal}|${checkout.selectedShippingRates.map((rate) => rate.rateId).join(",")}`
     : "";
+  const paymentPreparationFailed = Boolean(error) && phase === "idle" && !prepared && shippingReady
+    && preparationAttemptKeyRef.current === preparationKey;
 
   useEffect(() => {
-    if (!checkout || busy || !addressesReady || customerSynced
-        || customerUpdateAttemptRef.current === currentCustomerFingerprint) return;
+    if (!checkout || !addressesReady || customerSynced || customerSyncFailed
+        || scheduledCustomerFingerprintRef.current === currentCustomerFingerprint) return;
     const timer = window.setTimeout(() => {
       try {
         ensureKnownRegion(billing, countries, "billing");
         ensureKnownRegion(delivery, countries, "shipping");
         const payload = buildCustomerPayload(billing, delivery);
-        const attemptFingerprint = currentCustomerFingerprint;
-        customerUpdateAttemptRef.current = attemptFingerprint;
+        scheduledCustomerFingerprintRef.current = currentCustomerFingerprint;
         autoSelectedRateRef.current = undefined;
-        void mutate(
-          () => client.updateCustomer(payload),
-          // Woo may normalize whitespace, email casing, phone formatting or
-          // address fields. A successful response confirms the exact form
-          // revision that was submitted, so compare against that revision
-          // instead of creating a different fingerprint from Woo's normalized
-          // payload and submitting it forever.
-          () => setSyncedCustomerFingerprint(attemptFingerprint),
-        );
+        requestCustomerSync({ fingerprint: currentCustomerFingerprint, payload });
       } catch (cause) {
         setError(cartErrorMessage(cause));
       }
-    }, 700);
+    }, 850);
     return () => window.clearTimeout(timer);
-  }, [addressesReady, billing, busy, checkout, client, countries, customerSynced, currentCustomerFingerprint, delivery]);
+  }, [addressesReady, billing, checkout, countries, customerSyncFailed, customerSynced, currentCustomerFingerprint, delivery, requestCustomerSync]);
 
   useEffect(() => {
-    if (!checkout || busy || mutationActive.current || !shippingRatesVisible) return;
+    if (!checkout || phase === "executing_payment" || !shippingRatesVisible) return;
     const packageWithoutSelection = checkout.shippingPackages.find(
       (pkg) => pkg.rates.length > 0 && !pkg.rates.some((rate) => rate.selected),
     );
     if (!packageWithoutSelection) return;
-    const rate = packageWithoutSelection.rates.reduce((best, candidate) => (
-      candidate.price + candidate.taxes < best.price + best.taxes ? candidate : best
-    ));
+    const rate = preferredShippingRate(packageWithoutSelection.rates);
     const selectionKey = `${packageWithoutSelection.packageId}:${rate.rateId}`;
     if (autoSelectedRateRef.current === selectionKey) return;
     autoSelectedRateRef.current = selectionKey;
     void mutate(() => client.selectShippingRate(packageWithoutSelection.packageId, rate.rateId));
-  }, [busy, checkout, client, shippingRatesVisible]);
+  }, [checkout, client, mutate, phase, shippingRatesVisible]);
 
   useEffect(() => {
-    if (!checkout || prepared || busy || mutationActive.current || !addressesReady || !customerSynced || !shippingReady) return;
-    if (preparationKeyRef.current === preparationKey) return;
-    preparationKeyRef.current = preparationKey;
-    setBusy(true);
+    if (!checkout || prepared || !addressesReady || !customerSynced || !shippingReady
+        || phase === "syncing_address" || phase === "selecting_shipping" || phase === "executing_payment") return;
+    if (preparationAttemptKeyRef.current === preparationKey) return;
+    preparationAttemptKeyRef.current = preparationKey;
+    const intent = preparationIntentRef.current.next();
     setError(undefined);
-    client.preparePayPal(paymentMethod)
+    void runOperation("preparing_payment", () => client.preparePayPal(paymentMethod))
       .then((result) => {
-        if (preparationKeyRef.current === preparationKey) setPrepared(result);
+        if (preparationIntentRef.current.isCurrent(intent)
+            && preparationAttemptKeyRef.current === preparationKey) setPrepared(result);
       })
       .catch((cause) => {
-        if (preparationKeyRef.current === preparationKey) {
-          preparationKeyRef.current = undefined;
+        if (preparationIntentRef.current.isCurrent(intent)
+            && preparationAttemptKeyRef.current === preparationKey) {
           setError(cartErrorMessage(cause));
-          setBusy(false);
         }
-      })
-      .finally(() => {
-        if (preparationKeyRef.current === preparationKey) setBusy(false);
       });
-  }, [addressesReady, busy, checkout, client, customerSynced, paymentMethod, preparationKey, prepared, shippingReady]);
+  }, [addressesReady, checkout, client, customerSynced, paymentMethod, phase, preparationKey, prepared, runOperation, shippingReady]);
 
   if (!checkout && !error) return <p className="mt-16 text-xs uppercase tracking-[0.2em] text-steel">Loading checkout…</p>;
   if (!checkout) return <p className="mt-16 text-sm text-bone" role="alert">{error}</p>;
@@ -453,8 +523,8 @@ export function CheckoutForm() {
             <label className="flex items-center gap-3 text-[10px] uppercase tracking-[0.16em] text-steel">
               <input type="checkbox" checked={shippingSame} onChange={(event) => {
                 resetRecaptcha();
-                preparationKeyRef.current = undefined;
-                setPrepared(undefined);
+                invalidatePaymentPreparation();
+                failedCustomerFingerprintRef.current = undefined;
                 setShippingSame(event.target.checked);
               }} />
               Same as billing
@@ -466,19 +536,39 @@ export function CheckoutForm() {
           <p className="mt-6 text-xs text-steel" role="status" data-testid="automatic-shipping-status">
             {!addressesReady
               ? "Enter shipping address to calculate delivery."
-              : busy
+              : phase === "syncing_address"
                 ? "Calculating shipping…"
+                : customerSyncFailed
+                  ? "We couldn't update delivery. Your cart and address are still here."
                 : shippingRatesVisible
-                  ? "Address saved. Shipping is up to date."
-                  : "Updating your address automatically…"}
+                  ? shippingUnavailable
+                    ? "Shipping is unavailable for this destination."
+                    : "Address saved. Shipping is up to date."
+                  : "Waiting to update your address…"}
           </p>
           {error ? <p role="alert" className="mt-4 border border-graphite px-5 py-4 text-sm text-bone">{error}</p> : null}
+          {customerSyncFailed ? (
+            <button type="button" onClick={() => {
+              failedCustomerFingerprintRef.current = undefined;
+              scheduledCustomerFingerprintRef.current = undefined;
+              setError(undefined);
+            }} className="mt-4 border border-bone px-4 py-3 text-[10px] uppercase tracking-[0.18em] text-bone">
+              Try shipping again
+            </button>
+          ) : null}
         </section>
 
         {!shippingRatesVisible ? (
           <section className="border border-graphite bg-onyx p-5 sm:p-8" data-testid="shipping-rates-suspended">
             <p className="mb-3 text-[10px] uppercase tracking-[0.28em] text-steel">Shipping method</p>
-            <p className="text-sm text-bone" role="status">Enter shipping address to calculate delivery.</p>
+            <p className="text-sm text-bone" role="status">
+              {customerSyncFailed ? "Delivery could not be calculated. Try again above." : "Enter shipping address to calculate delivery."}
+            </p>
+          </section>
+        ) : shippingUnavailable ? (
+          <section className="border border-graphite bg-onyx p-5 sm:p-8" data-testid="shipping-unavailable">
+            <p className="mb-3 text-[10px] uppercase tracking-[0.28em] text-steel">Shipping method</p>
+            <p className="text-sm text-bone" role="status">We do not currently have a delivery option for this address.</p>
           </section>
         ) : checkout.shippingPackages.map((pkg) => (
           <section key={pkg.packageId} className="border border-graphite bg-onyx p-5 sm:p-8" data-testid={`shipping-package-${pkg.packageId}`}>
@@ -555,13 +645,28 @@ export function CheckoutForm() {
         </dl>
         <section className="mt-7" aria-labelledby="payment-method-label">
           <p id="payment-method-label" className="text-[10px] uppercase tracking-[0.28em] text-steel">Payment method</p>
-          <div className="mt-3 flex flex-wrap items-center justify-between gap-3 border border-bone p-4 text-xs uppercase tracking-[0.16em] text-bone"
-            data-testid="default-card-payment-method" aria-current="true">
-            <span>Credit or Debit Card</span>
-            <span className="flex items-center gap-2" aria-label="Accepted cards">
-              <VisaMark />
-              <MastercardMark />
-            </span>
+          <div className="mt-3 grid gap-3">
+            <button type="button" onClick={() => {
+              resetRecaptcha();
+              invalidatePaymentPreparation();
+              setPaymentMethod("PAYPAL_STANDARD_CARD");
+            }} className={`flex flex-wrap items-center justify-between gap-3 border p-4 text-xs uppercase tracking-[0.16em] text-bone ${paymentMethod === "PAYPAL_STANDARD_CARD" ? "border-bone" : "border-graphite"}`}
+              data-testid="default-card-payment-method" aria-pressed={paymentMethod === "PAYPAL_STANDARD_CARD"}>
+              <span>Credit or Debit Card</span>
+              <span className="flex items-center gap-2" aria-label="Accepted cards">
+                <VisaMark />
+                <MastercardMark />
+              </span>
+            </button>
+            <button type="button" onClick={() => {
+              resetRecaptcha();
+              invalidatePaymentPreparation();
+              setPaymentMethod("PAYPAL_WALLET");
+            }} className={`flex items-center justify-between gap-3 border p-4 text-xs uppercase tracking-[0.16em] text-bone ${paymentMethod === "PAYPAL_WALLET" ? "border-bone" : "border-graphite"}`}
+              data-testid="paypal-wallet-payment-method" aria-pressed={paymentMethod === "PAYPAL_WALLET"}>
+              <span>PayPal Wallet</span>
+              <span className="normal-case tracking-normal">PayPal</span>
+            </button>
           </div>
           <p className="mt-3 text-xs text-steel">Secure payment</p>
           {prepared?.executionEnabled ? (
@@ -581,15 +686,23 @@ export function CheckoutForm() {
           className="mt-7 w-full border border-bone bg-bone px-5 py-4 text-[10px] font-bold uppercase tracking-[0.18em] text-bg transition-colors hover:bg-transparent hover:text-bone disabled:cursor-not-allowed disabled:border-graphite disabled:bg-transparent disabled:text-steel sm:px-6 sm:tracking-[0.24em]">
           {busy ? "Checking checkout…" : "Continue to secure payment"}
         </button>
-        {!busy && addressesReady && customerSynced && !shippingReady ? (
+        {!busy && addressesReady && customerSynced && !shippingReady && !shippingUnavailable ? (
           <p className="mt-3 text-xs text-steel" role="status" data-testid="shipping-selection-status">
             Selecting the best shipping option automatically…
           </p>
         ) : null}
-        {!busy && addressesReady && customerSynced && shippingReady && !prepared ? (
+        {phase === "preparing_payment" ? (
           <p className="mt-3 text-xs text-steel" role="status" data-testid="payment-preparation-status">
             Preparing secure payment…
           </p>
+        ) : null}
+        {paymentPreparationFailed ? (
+          <button type="button" onClick={() => {
+            preparationAttemptKeyRef.current = undefined;
+            setError(undefined);
+          }} className="mt-3 border border-bone px-4 py-3 text-[10px] uppercase tracking-[0.18em] text-bone">
+            Try payment setup again
+          </button>
         ) : null}
         {!busy && prepared?.executionEnabled && !recaptcha ? (
           <p className="mt-3 text-xs text-steel" role="status" data-testid="security-verification-status">

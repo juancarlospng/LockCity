@@ -202,7 +202,9 @@ test('checkout renders rates only when the form and Woo package destination are 
   const source = readFileSync(join(__dirname, '../components/CheckoutForm.tsx'), 'utf8');
   assert.match(source, /hasCheckoutAddressLocation\(normalizedBilling\)/);
   assert.match(source, /shippingRatesMatchAddress\(checkout, delivery\)/);
-  assert.match(source, /shippingRatesVisible = addressesReady && customerSynced && shippingDestinationMatches/);
+  assert.match(source, /shippingRatesVisible = addressesReady && customerSynced/);
+  assert.match(source, /shippingDestinationMatches/);
+  assert.match(source, /shippingUnavailable/);
   assert.match(source, /shipping-rates-suspended/);
   assert.match(source, /Enter shipping address to calculate delivery\./);
   assert.match(source, /!shippingRatesVisible/);
