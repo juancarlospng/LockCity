@@ -559,35 +559,10 @@ export class WooCheckoutClient {
   }
 
   async getCountries(): Promise<WooCountry[]> {
-    const officialCountries = fallbackCountries();
-    let raw: unknown;
-    try { raw = await this.request("GET", "/store/data/countries"); }
-    catch (error) {
-      if (error instanceof CartApiError && error.status === 404) return fallbackCountries();
-      throw error;
-    }
-    if (!Array.isArray(raw)) throw new CartApiError("WooCommerce returned invalid country data.");
-    const remoteByCode = new Map(raw.flatMap((entry): [string, { name: string; states: { code: string; name: string }[] }][] => {
-      const country = record(entry);
-      const code = text(country.code).toUpperCase();
-      const name = text(country.name);
-      if (!/^[A-Z]{2}$/.test(code) || !name) return [];
-      const states = Array.isArray(country.states) ? country.states.flatMap((item): { code: string; name: string }[] => {
-        const state = record(item);
-        const stateCode = text(state.code);
-        const stateName = text(state.name);
-        return stateCode && stateName ? [{ code: stateCode, name: stateName }] : [];
-      }) : [];
-      return [[code, { name, states }]];
-    }));
-    return officialCountries.map((official) => {
-      const remote = remoteByCode.get(official.code);
-      return {
-        ...official,
-        name: remote?.name ?? official.name,
-        states: remote?.states.length ? remote.states : official.states,
-      };
-    });
+    // Woo Store API does not expose a countries route. Keep presentation and
+    // address-shape data deterministic while Woo remains authoritative for
+    // the submitted address, shipping rates, taxes and totals.
+    return fallbackCountries();
   }
 
   async updateCustomer(payload: CheckoutCustomerPayload): Promise<CheckoutSnapshot> {

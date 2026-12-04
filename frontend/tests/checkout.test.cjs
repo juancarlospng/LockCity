@@ -327,12 +327,15 @@ test('updates customer, selects a real rate and keeps prepare separate from exec
   assert.deepEqual(calls[2][2], { paymentMethod: 'PAYPAL_WALLET' });
 });
 
-test('falls back to ISO presentation data when this WooCommerce has no countries endpoint', async () => {
+test('uses bundled Woo country data without requesting the nonexistent Store API route', async () => {
   const { WooCheckoutClient } = checkoutModule();
-  const client = new WooCheckoutClient(async () => new Response(JSON.stringify({
-    code: 'rest_no_route', message: 'No route was found matching the URL and request method.',
-  }), { status: 404 }));
+  let calls = 0;
+  const client = new WooCheckoutClient(async () => {
+    calls += 1;
+    throw new Error('Country data must not require a network request');
+  });
   const countries = await client.getCountries();
+  assert.equal(calls, 0);
   assert.ok(countries.length > 200);
   assert.equal(countries.find((country) => country.code === 'DE').name, 'Germany');
   assert.equal(countries.find((country) => country.code === 'CH').name, 'Switzerland');
