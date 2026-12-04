@@ -748,3 +748,14 @@ test('Woo checkout requests terminate with a recoverable timeout', async () => {
     clearTimeout(keepAlive);
   }
 });
+
+test('staging reCAPTCHA bridge targets only the stable staging frontend origin', () => {
+  const plugin = readFileSync(join(
+    __dirname,
+    '../../wordpress/lock-city-aw26-preorder/lock-city-aw26-preorder.php',
+  ), 'utf8');
+  assert.match(plugin, /'pruebasv2\.lockcityclothes\.com' === strtolower\( \$home_host \)/);
+  assert.match(plugin, /\? 'https:\/\/lock-city-staging\.vercel\.app'/);
+  assert.match(plugin, /frame-ancestors " \. \$origin/);
+  assert.match(plugin, /parent\.postMessage\(\{type:"lock-city-recaptcha"/);
+});

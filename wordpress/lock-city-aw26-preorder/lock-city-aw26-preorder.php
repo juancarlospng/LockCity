@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Lock City AW26 Pre-order
  * Description: Applies the approved AW26 pre-order prices and persists trusted order metadata for Store API checkout.
- * Version: 0.4.2
+ * Version: 0.4.3
  * Requires PHP: 7.4
  * Requires Plugins: woocommerce
  */
@@ -22,7 +22,10 @@ function lc_aw26_render_recaptcha_bridge(): void {
 	if ( ! isset( $_GET['lock_city_recaptcha'] ) || '1' !== sanitize_text_field( wp_unslash( $_GET['lock_city_recaptcha'] ) ) ) {
 		return;
 	}
-	$origin = defined( 'LOCK_CITY_V2_ORIGIN' ) ? (string) LOCK_CITY_V2_ORIGIN : 'https://lock-city.vercel.app';
+	$home_host = wp_parse_url( home_url( '/' ), PHP_URL_HOST );
+	$origin    = is_string( $home_host ) && 'pruebasv2.lockcityclothes.com' === strtolower( $home_host )
+		? 'https://lock-city-staging.vercel.app'
+		: ( defined( 'LOCK_CITY_V2_ORIGIN' ) ? (string) LOCK_CITY_V2_ORIGIN : 'https://lock-city.vercel.app' );
 	$parts  = wp_parse_url( $origin );
 	if ( ! is_array( $parts ) || 'https' !== ( $parts['scheme'] ?? '' ) || empty( $parts['host'] ) ) {
 		status_header( 503 );
