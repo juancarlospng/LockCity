@@ -33,9 +33,22 @@ npm run build
 npm run test:e2e
 ```
 
-The Playwright suite covers rapid address edits, obsolete responses, a failed
-Woo update with retry, Wallet/Card selection, shared cart serialization and
-repeated payment clicks on desktop and mobile.
+The Playwright suite covers rapid address edits, ten consecutive country
+changes, obsolete responses, 429/500/offline recovery, persisted-address
+hydration, cart quantity refresh, unavailable shipping, Wallet/Card selection,
+shared cart serialization and repeated payment clicks on desktop and mobile.
+
+Run the live address/coupon/preparation matrix only against an approved Preview
+whose `WC_STORE_URL` points to the isolated WooCommerce staging store:
+
+```text
+CHECKOUT_PREVIEW_URL=https://<approved-preview> node scripts/staging-checkout-matrix.mjs
+```
+
+The script uses product 3745 in a temporary anonymous staging cart, covers CH,
+US, DE, FR, GB, ES, CA and DO, verifies apply/remove for the staging-only
+`affiliate-test` coupon, queries payment preparation without executing it, and
+clears the cart in a `finally` block. It never calls `/checkout/execute`.
 
 An approved release also requires the isolated staging matrix and ten complete
 PayPal Sandbox orders described in the checkout release runbook. Mocks and HTTP

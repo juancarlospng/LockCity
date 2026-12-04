@@ -725,3 +725,26 @@ test('preorder metadata contains the trusted campaign fields and optional attrib
     lock_city_attributed_at: '2026-10-12T10:00:00.000Z',
   });
 });
+
+test('Woo checkout requests terminate with a recoverable timeout', async () => {
+  const { WooCheckoutClient } = checkoutModule();
+  const hangingFetch = (_input, init = {}) => new Promise((_resolve, reject) => {
+    const signal = init.signal;
+    if (!signal) return reject(new Error('Expected a bounded request signal'));
+    if (signal.aborted) return reject(signal.reason);
+    signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+  });
+  const client = new WooCheckoutClient(hangingFetch, 15);
+  const keepAlive = setTimeout(() => undefined, 100);
+  try {
+    await assert.rejects(client.getCart(), (error) => {
+      assert.equal(error.name, 'CartApiError');
+      assert.equal(error.status, 504);
+      assert.equal(error.code, 'woocommerce_timeout');
+      assert.match(error.message, /too long/i);
+      return true;
+    });
+  } finally {
+    clearTimeout(keepAlive);
+  }
+});

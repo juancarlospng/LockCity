@@ -96,7 +96,7 @@ async function fillCustomer(page: Page) {
   await page.locator('[name="phone"]').fill("+1 212 555 0100");
 }
 
-test("coalesces rapid edits, serializes Woo updates and keeps the latest destination", async ({ page }) => {
+test("coalesces rapid edits, serializes Woo updates and keeps the latest destination", async ({ page }, testInfo) => {
   await installBaseRoutes(page);
   let active = 0;
   let maxActive = 0;
@@ -128,6 +128,12 @@ test("coalesces rapid edits, serializes Woo updates and keeps the latest destina
   await wallet.click();
   await expect(wallet).toHaveAttribute("aria-pressed", "true");
   await expect(page.getByTestId("continue-to-secure-payment")).toBeEnabled();
+  if (process.env.CHECKOUT_SCREENSHOT_DIR) {
+    await page.screenshot({
+      path: `${process.env.CHECKOUT_SCREENSHOT_DIR}/checkout-${testInfo.project.name}.png`,
+      fullPage: true,
+    });
+  }
 });
 
 test("turns a Woo failure into a recoverable retry without losing the address", async ({ page }) => {
@@ -179,4 +185,140 @@ test("allows only one payment execution during rapid repeated clicks", async ({ 
   });
   await expect(page.getByText("We couldn’t update your bag. Please try again.", { exact: true })).toBeVisible();
   expect(executions).toBe(1);
+});
+
+test("coalesces ten consecutive country changes into the final valid destination", async ({ page }) => {
+  await installBaseRoutes(page);
+  const destinations: string[] = [];
+  await page.route("**/store/cart/update-customer", async (route) => {
+    const payload = route.request().postDataJSON() as { billing_address: Address };
+    destinations.push(payload.billing_address.country);
+    (globalThis as typeof globalThis & { __qaAddress?: Address }).__qaAddress = payload.billing_address;
+    await json(route, cart(payload.billing_address, true));
+  });
+
+  await page.goto("/checkout");
+  await page.locator('[name="email"]').fill("checkout-qa@example.invalid");
+  await page.locator('[name="first_name"]').fill("Checkout");
+  await page.locator('[name="last_name"]').fill("QA");
+  await page.locator('[name="address_1"]').fill("350 5th Avenue");
+  await page.locator('[name="city"]').fill("New York");
+  await page.locator('[name="phone"]').fill("+1 212 555 0100");
+  for (const code of ["CH", "ES", "DE", "FR", "GB", "CA", "DO", "CH", "DE", "US"]) {
+    await page.locator('[name="country"]').selectOption(code);
+  }
+  await page.locator('[name="state"]').selectOption("NY");
+  await page.locator('[name="postcode"]').fill("10118");
+
+  await expect(page.getByTestId("automatic-shipping-status")).toContainText("up to date", { timeout: 15_000 });
+  expect(destinations).toEqual(["US"]);
+});
+
+test("recovers from 429 and 500 responses without losing the address", async ({ page }) => {
+  await installBaseRoutes(page);
+  let attempts = 0;
+  await page.route("**/store/cart/update-customer", async (route) => {
+    attempts += 1;
+    const payload = route.request().postDataJSON() as { billing_address: Address };
+    if (attempts === 1) return json(route, { code: "rate_limited", message: "Try again later." }, 429);
+    if (attempts === 2) return json(route, { code: "server_error", message: "Temporary Woo error." }, 500);
+    (globalThis as typeof globalThis & { __qaAddress?: Address }).__qaAddress = payload.billing_address;
+    return json(route, cart(payload.billing_address, true));
+  });
+
+  await page.goto("/checkout");
+  await fillCustomer(page);
+  const retry = page.getByRole("button", { name: "Try shipping again" });
+  await expect(retry).toBeVisible();
+  await retry.click();
+  await expect(retry).toBeVisible();
+  await retry.click();
+  await expect(page.getByTestId("automatic-shipping-status")).toContainText("up to date");
+  await expect(page.locator('[name="postcode"]')).toHaveValue("10118");
+  expect(attempts).toBe(3);
+});
+
+test("recovers after a temporary offline request", async ({ page }) => {
+  await installBaseRoutes(page);
+  let attempts = 0;
+  await page.route("**/store/cart/update-customer", async (route) => {
+    attempts += 1;
+    if (attempts === 1) return route.abort("internetdisconnected");
+    const payload = route.request().postDataJSON() as { billing_address: Address };
+    (globalThis as typeof globalThis & { __qaAddress?: Address }).__qaAddress = payload.billing_address;
+    return json(route, cart(payload.billing_address, true));
+  });
+
+  await page.goto("/checkout");
+  await fillCustomer(page);
+  const retry = page.getByRole("button", { name: "Try shipping again" });
+  await expect(retry).toBeVisible();
+  await expect(page.getByText("We’re having trouble connecting. Please try again.", { exact: true })).toBeVisible();
+  await retry.click();
+  await expect(page.getByTestId("automatic-shipping-status")).toContainText("up to date");
+  expect(attempts).toBe(2);
+});
+
+test("hydrates the Woo address after a browser refresh", async ({ page }) => {
+  await installBaseRoutes(page);
+  let persisted = blankAddress;
+  await page.route("**/store/cart", (route) => json(route, cart(persisted, Boolean(persisted.postcode))));
+  await page.route("**/store/cart/update-customer", async (route) => {
+    const payload = route.request().postDataJSON() as { billing_address: Address };
+    persisted = payload.billing_address;
+    (globalThis as typeof globalThis & { __qaAddress?: Address }).__qaAddress = persisted;
+    await json(route, cart(persisted, true));
+  });
+
+  await page.goto("/checkout");
+  await fillCustomer(page);
+  await expect(page.getByTestId("automatic-shipping-status")).toContainText("up to date");
+  await page.reload();
+  await expect(page.locator('[name="country"]')).toHaveValue("US");
+  await expect(page.locator('[name="state"]')).toHaveValue("NY");
+  await expect(page.locator('[name="postcode"]')).toHaveValue("10118");
+  await expect(page.getByTestId("automatic-shipping-status")).toContainText("up to date");
+});
+
+test("refreshes the checkout summary after a cart quantity mutation", async ({ page }) => {
+  await installBaseRoutes(page);
+  let current = cart();
+  await page.route("**/store/cart", (route) => json(route, current));
+  await page.route("**/store/cart/update-customer", async (route) => {
+    const payload = route.request().postDataJSON() as { billing_address: Address };
+    current = cart(payload.billing_address, true);
+    (globalThis as typeof globalThis & { __qaAddress?: Address }).__qaAddress = payload.billing_address;
+    await json(route, current);
+  });
+
+  await page.goto("/checkout");
+  await fillCustomer(page);
+  await expect(page.getByTestId("automatic-shipping-status")).toContainText("up to date");
+  current = structuredClone(current);
+  current.items[0].quantity = 2;
+  current.items[0].totals.line_subtotal = "7000";
+  current.items[0].totals.line_total = "7000";
+  current.items_count = 2;
+  current.totals.total_items = "7000";
+  current.totals.total_price = "8000";
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent("lock-city-cart-changed")));
+  await expect(page.getByText("Surf cap × 2", { exact: true })).toBeVisible();
+  await expect(page.getByTestId("checkout-total")).toContainText(/US\$80(?:\.00)?/);
+});
+
+test("shows a stable unavailable state when Woo returns no shipping rates", async ({ page }) => {
+  await installBaseRoutes(page);
+  await page.route("**/store/cart/update-customer", async (route) => {
+    const payload = route.request().postDataJSON() as { billing_address: Address };
+    const unavailable = cart(payload.billing_address, false);
+    unavailable.has_calculated_shipping = true;
+    unavailable.shipping_rates = [];
+    await json(route, unavailable);
+  });
+
+  await page.goto("/checkout");
+  await fillCustomer(page);
+  await expect(page.getByTestId("shipping-unavailable")).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByTestId("automatic-shipping-status")).toContainText("unavailable");
+  await expect(page.getByTestId("continue-to-secure-payment")).toBeDisabled();
 });
