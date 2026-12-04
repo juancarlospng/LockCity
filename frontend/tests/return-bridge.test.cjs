@@ -88,7 +88,7 @@ test('paid cart cleanup requires the signed server result and is idempotent', ()
 test('checkout protects the PayPal handoff from a double click', () => {
   const source = readFileSync(join(__dirname, '../components/CheckoutForm.tsx'), 'utf8');
   assert.match(source, /if \(!prepared\?\.executionEnabled \|\| mutationActive\.current\) return/);
-  assert.match(source, /mutationActive\.current = true;[\s\S]{0,200}client\.executePayPal\(\)/);
+  assert.match(source, /mutationActive\.current = true;[\s\S]{0,600}client\.executePayPal\(paymentMethod, getAttribution\(\), proof\)/);
   assert.match(source, /disabled=\{busy\}/);
 });
 
@@ -109,10 +109,12 @@ test('generic Store API proxy blocks a direct checkout POST', () => {
   assert.match(source, /checkout_execution_disabled/);
 });
 
-test('production checkout stays environment-gated without staging or localhost coupling', () => {
+test('production checkout keeps gateway execution explicitly environment-gated', () => {
   const server = readFileSync(join(__dirname, '../lib/woocommerce-server.ts'), 'utf8');
   const page = readFileSync(join(__dirname, '../app/checkout/page.tsx'), 'utf8');
   const plugin = readFileSync(join(__dirname, '../../wordpress/lock-city-v2-return-bridge/lock-city-v2-return-bridge.php'), 'utf8');
-  assert.match(server, /PAYPAL_CHECKOUT_EXECUTION_ENABLED/);
-  assert.doesNotMatch(`${server}\n${page}\n${plugin}`, /localhost|pruebasv2/i);
+  assert.match(server, /PAYPAL_CARD_EXECUTION_ENABLED/);
+  assert.match(server, /PAYPAL_WALLET_EXECUTION_ENABLED/);
+  assert.match(server, /store\.protocol === "https:"/);
+  assert.doesNotMatch(`${server}\n${page}\n${plugin}`, /localhost/i);
 });

@@ -1,19 +1,31 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useCart } from "@/lib/cart";
 import { cartErrorMessage } from "@/lib/cart-core";
 import {
   buildCustomerPayload,
+  hasCheckoutAddressLocation,
+  RECAPTCHA_PROOF_MAX_AGE_MS,
+  requireFreshRecaptchaProof,
+  shippingRatesMatchAddress,
   WooCheckoutClient,
   type CheckoutAddress,
   type CheckoutPreparation,
   type CheckoutSnapshot,
+  type PayPalPaymentMethod,
+  type RecaptchaProof,
+  type TimedRecaptchaProof,
   type WooCountry,
 } from "@/lib/checkout-core";
+import { CheckoutRecaptcha } from "@/components/CheckoutRecaptcha";
+import { checkoutHrefForEnvironment } from "@/lib/staging-aw26";
 import { formatPrice } from "@/lib/utils";
+import { isPreorderCartItem } from "@/lib/preorder";
+import { getAttribution } from "@/lib/attribution";
+import { normalizeRegionCode } from "@/lib/countries";
 
 const blankAddress = (country = "US"): CheckoutAddress => ({
   first_name: "", last_name: "", company: "", address_1: "", address_2: "",
@@ -26,6 +38,60 @@ function sameDeliveryAddress(billing: CheckoutAddress, shipping: CheckoutAddress
   return ["first_name", "last_name", "company", "address_1", "address_2", "city", "state", "postcode", "country"]
     .every((key) => (billing[key as AddressKey] ?? "").trim().toLocaleLowerCase()
       === (shipping[key as AddressKey] ?? "").trim().toLocaleLowerCase());
+}
+
+function customerFingerprint(billing: CheckoutAddress, shipping: CheckoutAddress): string {
+  return JSON.stringify([billing, shipping].map((address) => [
+    address.first_name, address.last_name, address.address_1, address.address_2 ?? "",
+    address.city, address.state, address.postcode, address.country,
+    address.email ?? "", address.phone ?? "",
+  ].map((value) => value.trim())));
+}
+
+function normalizeAddressRegion(address: CheckoutAddress, countries: WooCountry[]): CheckoutAddress {
+  return { ...address, state: normalizeRegionCode(countries, address.country, address.state) };
+}
+
+function ensureKnownRegion(address: CheckoutAddress, countries: WooCountry[], label: string): void {
+  const country = countries.find((entry) => entry.code === address.country);
+  if (!country) throw new Error(`Choose a valid ${label} country.`);
+  const state = address.state.trim();
+  if (country.stateMode === "select") {
+    if (country.stateRequired && !state) throw new Error(`Choose a ${label} region.`);
+    if (state && !country.states.some((entry) => entry.code === state)) {
+      throw new Error(`Choose a valid ${label} region from the list.`);
+    }
+  } else if (country.stateMode === "text" && country.stateRequired && !state) {
+    throw new Error(`Enter a ${label} region.`);
+  }
+  if (country.postcodeRequired && !address.postcode.trim()) {
+    throw new Error(`Enter a ${label} postal code.`);
+  }
+}
+
+function selectedShippingIsReady(checkout: CheckoutSnapshot): boolean {
+  if (!checkout.needsShipping) return true;
+  return checkout.shippingPackages.length > 0
+    && checkout.shippingPackages.every((pkg) => pkg.rates.some((rate) => rate.selected));
+}
+
+function VisaMark() {
+  return (
+    <svg viewBox="0 0 64 22" role="img" aria-label="Visa" className="h-[22px] w-16" data-testid="visa-logo">
+      <rect width="64" height="22" rx="2" fill="#fff" />
+      <text x="32" y="15.5" textAnchor="middle" fill="#1434CB" fontFamily="Arial, sans-serif" fontSize="13" fontStyle="italic" fontWeight="700">VISA</text>
+    </svg>
+  );
+}
+
+function MastercardMark() {
+  return (
+    <svg viewBox="0 0 64 22" role="img" aria-label="Mastercard" className="h-[22px] w-16" data-testid="mastercard-logo">
+      <rect width="64" height="22" rx="2" fill="#fff" />
+      <circle cx="28" cy="11" r="7" fill="#EB001B" />
+      <circle cx="36" cy="11" r="7" fill="#F79E1B" fillOpacity="0.92" />
+    </svg>
+  );
 }
 
 function CheckoutInput({
@@ -65,6 +131,10 @@ function AddressFields({
 }) {
   const country = countries.find((entry) => entry.code === value.country);
   const states = country?.states ?? [];
+  const stateMode = country?.stateMode ?? "text";
+  const stateRequired = country?.stateRequired ?? true;
+  const postcodeRequired = country?.postcodeRequired ?? true;
+  const postcodeHidden = country?.postcodeHidden ?? false;
   return (
     <div className="grid gap-4 sm:grid-cols-2">
       {billing ? (
@@ -78,12 +148,8 @@ function AddressFields({
       <CheckoutInput label="Last name" name="last_name" value={value.last_name} onChange={onChange}
         required autoComplete={billing ? "billing family-name" : "shipping family-name"} />
       <div className="sm:col-span-2">
-        <CheckoutInput label="Company (optional)" name="company" value={value.company ?? ""} onChange={onChange}
-          autoComplete={billing ? "billing organization" : "shipping organization"} />
-      </div>
-      <div className="sm:col-span-2">
         <CheckoutInput label="Address" name="address_1" value={value.address_1} onChange={onChange}
-          required autoComplete={billing ? "billing address-line1" : "shipping address-line1"} />
+          required autoComplete={billing ? "billing street-address" : "shipping street-address"} />
       </div>
       <div className="sm:col-span-2">
         <CheckoutInput label="Apartment / suite (optional)" name="address_2" value={value.address_2 ?? ""} onChange={onChange}
@@ -91,35 +157,46 @@ function AddressFields({
       </div>
       <CheckoutInput label="City" name="city" value={value.city} onChange={onChange}
         required autoComplete={billing ? "billing address-level2" : "shipping address-level2"} />
-      <CheckoutInput label="Postal code" name="postcode" value={value.postcode} onChange={onChange}
-        required autoComplete={billing ? "billing postal-code" : "shipping postal-code"} />
       <label className="block text-[10px] uppercase tracking-[0.2em] text-steel">
         Country *
-        <select name="country" required value={value.country} onChange={(event) => {
+        <select name="country" required value={value.country}
+          autoComplete={billing ? "billing country" : "shipping country"} onChange={(event) => {
           onChange("country", event.target.value);
           onChange("state", "");
+          onChange("postcode", "");
         }} className="mt-2 w-full border border-graphite bg-bg px-4 py-3 text-sm normal-case tracking-normal text-bone outline-none focus:border-bone">
           {countries.map((entry) => <option key={entry.code} value={entry.code}>{entry.name}</option>)}
         </select>
       </label>
-      <label className="block text-[10px] uppercase tracking-[0.2em] text-steel">
-        Region{states.length > 0 ? " *" : ""}
-        {states.length > 0 ? (
-          <select name="state" required value={value.state} onChange={(event) => onChange("state", event.target.value)}
-            className="mt-2 w-full border border-graphite bg-bg px-4 py-3 text-sm normal-case tracking-normal text-bone outline-none focus:border-bone">
-            <option value="">Select region</option>
-            {states.map((entry) => <option key={entry.code} value={entry.code}>{entry.name}</option>)}
-          </select>
-        ) : (
-          <input name="state" value={value.state} autoComplete={billing ? "billing address-level1" : "shipping address-level1"}
+      {stateMode !== "none" ? (
+        <label className="block text-[10px] uppercase tracking-[0.2em] text-steel">
+          Region{stateRequired ? " *" : ""}
+          {stateMode === "select" ? (
+            <select name="state" required={stateRequired} value={value.state}
+              autoComplete={billing ? "billing address-level1" : "shipping address-level1"}
+              onChange={(event) => onChange("state", event.target.value)}
+              className="mt-2 w-full border border-graphite bg-bg px-4 py-3 text-sm normal-case tracking-normal text-bone outline-none focus:border-bone">
+              <option value="">Select region</option>
+              {states.map((entry) => <option key={entry.code} value={entry.code}>{entry.name}</option>)}
+            </select>
+          ) : (
+            <input name="state" required={stateRequired} value={value.state}
+            autoComplete={billing ? "billing address-level1" : "shipping address-level1"}
             onChange={(event) => onChange("state", event.target.value)}
-            className="mt-2 w-full border border-graphite bg-bg px-4 py-3 text-sm normal-case tracking-normal text-bone outline-none focus:border-bone" />
-        )}
-      </label>
+              className="mt-2 w-full border border-graphite bg-bg px-4 py-3 text-sm normal-case tracking-normal text-bone outline-none focus:border-bone" />
+          )}
+        </label>
+      ) : null}
+      {!postcodeHidden ? (
+        <CheckoutInput label={`Postal code${postcodeRequired ? "" : " (optional)"}`} name="postcode"
+          value={value.postcode} onChange={onChange} required={postcodeRequired}
+          autoComplete={billing ? "billing postal-code" : "shipping postal-code"} />
+      ) : null}
       {billing ? (
         <div className="sm:col-span-2">
-          <CheckoutInput label="Phone (optional unless required for delivery)" name="phone" value={value.phone ?? ""}
-            onChange={onChange} type="tel" autoComplete="tel" />
+          <CheckoutInput label="Phone" name="phone" value={value.phone ?? ""}
+            onChange={onChange} required type="tel" autoComplete="billing tel" />
+          {!value.phone?.trim() ? <p className="mt-2 text-xs normal-case tracking-normal text-bone" role="alert">Phone is required.</p> : null}
         </div>
       ) : null}
     </div>
@@ -138,32 +215,82 @@ export function CheckoutForm() {
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [prepared, setPrepared] = useState<CheckoutPreparation>();
+  const [recaptcha, setRecaptcha] = useState<TimedRecaptchaProof>();
+  const [recaptchaRefreshKey, setRecaptchaRefreshKey] = useState(0);
+  const paymentMethod: PayPalPaymentMethod = "PAYPAL_STANDARD_CARD";
+  const [syncedCustomerFingerprint, setSyncedCustomerFingerprint] = useState<string>();
   const mutationActive = useRef(false);
+  const customerUpdateAttemptRef = useRef<string | undefined>(undefined);
+  const preparationKeyRef = useRef<string | undefined>(undefined);
+  const autoSelectedRateRef = useRef<string | undefined>(undefined);
+  const freshSessionStarted = useRef(false);
+
+  const resetRecaptcha = useCallback(() => {
+    setRecaptcha(undefined);
+    setRecaptchaRefreshKey((current) => current + 1);
+  }, []);
+  const receiveRecaptchaProof = useCallback((proof?: RecaptchaProof) => {
+    setRecaptcha(proof ? { proof, receivedAt: Date.now() } : undefined);
+  }, []);
+
+  useEffect(() => {
+    if (!recaptcha) return;
+    const remaining = recaptcha.receivedAt + RECAPTCHA_PROOF_MAX_AGE_MS - Date.now();
+    if (remaining <= 0) {
+      resetRecaptcha();
+      return;
+    }
+    const timer = window.setTimeout(resetRecaptcha, remaining);
+    return () => window.clearTimeout(timer);
+  }, [recaptcha, resetRecaptcha]);
 
   useEffect(() => {
     let active = true;
-    Promise.all([client.getCart(), client.getCountries()]).then(([cart, countryList]) => {
+    const start = async () => {
+      if (searchParams.get("fresh") === "1" && !freshSessionStarted.current) {
+        freshSessionStarted.current = true;
+        if (checkoutHrefForEnvironment() === "/checkout?fresh=1") {
+          await client.startFreshSession();
+        }
+        window.history.replaceState(null, "", "/checkout");
+      }
+      return Promise.all([client.getCart(), client.getCountries()]);
+    };
+    start().then(([cart, countryList]) => {
       if (!active) return;
       setCheckout(cart);
       setCountries(countryList);
-      if (cart.billingAddress.email || cart.billingAddress.address_1) setBilling(cart.billingAddress);
-      if (cart.shippingAddress.address_1) {
-        setShipping(cart.shippingAddress);
-        setShippingSame(sameDeliveryAddress(cart.billingAddress, cart.shippingAddress));
+      const normalizedBilling = normalizeAddressRegion(cart.billingAddress, countryList);
+      const normalizedShipping = normalizeAddressRegion(cart.shippingAddress, countryList);
+      const hasStoredBilling = hasCheckoutAddressLocation(normalizedBilling)
+        || Boolean(normalizedBilling.email || normalizedBilling.phone);
+      const hasStoredShipping = hasCheckoutAddressLocation(normalizedShipping);
+      if (hasStoredBilling) setBilling(normalizedBilling);
+      if (hasStoredShipping) {
+        setShipping(normalizedShipping);
+        setShippingSame(sameDeliveryAddress(normalizedBilling, normalizedShipping));
+      }
+      if (hasStoredBilling && hasStoredShipping) {
+        setSyncedCustomerFingerprint(customerFingerprint(normalizedBilling, normalizedShipping));
+      } else {
+        setSyncedCustomerFingerprint(undefined);
       }
     }).catch((cause) => active && setError(cartErrorMessage(cause)));
     return () => { active = false; };
-  }, [client]);
+  }, [client, searchParams]);
 
-  const mutate = async (operation: () => Promise<CheckoutSnapshot>) => {
+  const mutate = async (operation: () => Promise<CheckoutSnapshot>, onSuccess?: (next: CheckoutSnapshot) => void) => {
     if (mutationActive.current) return;
     mutationActive.current = true;
     setBusy(true);
     setError(undefined);
+    resetRecaptcha();
+    preparationKeyRef.current = undefined;
     setPrepared(undefined);
     try {
       const next = await operation();
       setCheckout(next);
+      onSuccess?.(next);
       await refreshCart().catch(() => undefined);
     } catch (cause) {
       setError(cartErrorMessage(cause));
@@ -173,42 +300,130 @@ export function CheckoutForm() {
     }
   };
 
-  const changeBilling = (name: AddressKey, value: string) => setBilling((current) => ({ ...current, [name]: value }));
-  const changeShipping = (name: AddressKey, value: string) => setShipping((current) => ({ ...current, [name]: value }));
+  const changeBilling = (name: AddressKey, value: string) => {
+    resetRecaptcha();
+    preparationKeyRef.current = undefined;
+    setPrepared(undefined);
+    setBilling((current) => ({ ...current, [name]: value }));
+  };
+  const changeShipping = (name: AddressKey, value: string) => {
+    resetRecaptcha();
+    preparationKeyRef.current = undefined;
+    setPrepared(undefined);
+    setShipping((current) => ({ ...current, [name]: value }));
+  };
+  const phoneMissing = !billing.phone?.trim();
 
-  const submitAddress = (event: FormEvent) => {
-    event.preventDefault();
+  const validateCurrentAddresses = () => {
     const delivery = shippingSame ? { ...billing, email: "" } : shipping;
-    try {
-      const billingCountry = countries.find((entry) => entry.code === billing.country);
-      const shippingCountry = countries.find((entry) => entry.code === delivery.country);
-      if (billingCountry?.states.length && !billing.state) throw new Error("Select the billing region.");
-      if (shippingCountry?.states.length && !delivery.state) throw new Error("Select the shipping region.");
-      const payload = buildCustomerPayload(billing, delivery);
-      void mutate(() => client.updateCustomer(payload));
-    } catch (cause) {
-      setError(cartErrorMessage(cause));
-    }
+    ensureKnownRegion(billing, countries, "billing");
+    ensureKnownRegion(delivery, countries, "shipping");
+    return buildCustomerPayload(billing, delivery);
   };
 
-  const preparePayPal = async () => {
-    if (mutationActive.current) return;
-    mutationActive.current = true;
-    setBusy(true);
-    setError(undefined);
-    try { setPrepared(await client.preparePayPal()); }
-    catch (cause) { setError(cartErrorMessage(cause)); }
-    finally { mutationActive.current = false; setBusy(false); }
-  };
-
-  const continueToPayPal = async () => {
+  const continueToSecurePayment = async () => {
     if (!prepared?.executionEnabled || mutationActive.current) return;
     mutationActive.current = true;
     setBusy(true);
     setError(undefined);
-    try { window.location.assign(await client.executePayPal()); }
-    catch (cause) { setError(cartErrorMessage(cause)); setBusy(false); mutationActive.current = false; }
+    try {
+      validateCurrentAddresses();
+      if (prepared.expectedTotal !== checkout?.expectedTotal) {
+        throw new Error("The checkout total changed. Please review it before continuing.");
+      }
+      const proof = requireFreshRecaptchaProof(recaptcha);
+      resetRecaptcha();
+      window.location.assign(await client.executePayPal(paymentMethod, getAttribution(), proof));
+    }
+    catch (cause) {
+      setError(cartErrorMessage(cause));
+      setBusy(false);
+      mutationActive.current = false;
+    }
   };
+
+  const delivery = shippingSame ? { ...billing, email: "" } : shipping;
+  const currentCustomerFingerprint = customerFingerprint(billing, delivery);
+  let addressesReady = false;
+  try {
+    ensureKnownRegion(billing, countries, "billing");
+    ensureKnownRegion(delivery, countries, "shipping");
+    buildCustomerPayload(billing, delivery);
+    addressesReady = countries.length > 0;
+  } catch {
+    addressesReady = false;
+  }
+  const customerSynced = syncedCustomerFingerprint === currentCustomerFingerprint;
+  const shippingDestinationMatches = checkout ? shippingRatesMatchAddress(checkout, delivery) : false;
+  const shippingRatesVisible = addressesReady && customerSynced && shippingDestinationMatches;
+  const shippingReady = checkout ? shippingRatesVisible && selectedShippingIsReady(checkout) : false;
+  const preparationKey = checkout
+    ? `${currentCustomerFingerprint}|${checkout.expectedTotal}|${checkout.selectedShippingRates.map((rate) => rate.rateId).join(",")}`
+    : "";
+
+  useEffect(() => {
+    if (!checkout || busy || !addressesReady || customerSynced
+        || customerUpdateAttemptRef.current === currentCustomerFingerprint) return;
+    const timer = window.setTimeout(() => {
+      try {
+        ensureKnownRegion(billing, countries, "billing");
+        ensureKnownRegion(delivery, countries, "shipping");
+        const payload = buildCustomerPayload(billing, delivery);
+        const attemptFingerprint = currentCustomerFingerprint;
+        customerUpdateAttemptRef.current = attemptFingerprint;
+        autoSelectedRateRef.current = undefined;
+        void mutate(
+          () => client.updateCustomer(payload),
+          // Woo may normalize whitespace, email casing, phone formatting or
+          // address fields. A successful response confirms the exact form
+          // revision that was submitted, so compare against that revision
+          // instead of creating a different fingerprint from Woo's normalized
+          // payload and submitting it forever.
+          () => setSyncedCustomerFingerprint(attemptFingerprint),
+        );
+      } catch (cause) {
+        setError(cartErrorMessage(cause));
+      }
+    }, 700);
+    return () => window.clearTimeout(timer);
+  }, [addressesReady, billing, busy, checkout, client, countries, customerSynced, currentCustomerFingerprint, delivery]);
+
+  useEffect(() => {
+    if (!checkout || busy || mutationActive.current || !shippingRatesVisible) return;
+    const packageWithoutSelection = checkout.shippingPackages.find(
+      (pkg) => pkg.rates.length > 0 && !pkg.rates.some((rate) => rate.selected),
+    );
+    if (!packageWithoutSelection) return;
+    const rate = packageWithoutSelection.rates.reduce((best, candidate) => (
+      candidate.price + candidate.taxes < best.price + best.taxes ? candidate : best
+    ));
+    const selectionKey = `${packageWithoutSelection.packageId}:${rate.rateId}`;
+    if (autoSelectedRateRef.current === selectionKey) return;
+    autoSelectedRateRef.current = selectionKey;
+    void mutate(() => client.selectShippingRate(packageWithoutSelection.packageId, rate.rateId));
+  }, [busy, checkout, client, shippingRatesVisible]);
+
+  useEffect(() => {
+    if (!checkout || prepared || busy || mutationActive.current || !addressesReady || !customerSynced || !shippingReady) return;
+    if (preparationKeyRef.current === preparationKey) return;
+    preparationKeyRef.current = preparationKey;
+    setBusy(true);
+    setError(undefined);
+    client.preparePayPal(paymentMethod)
+      .then((result) => {
+        if (preparationKeyRef.current === preparationKey) setPrepared(result);
+      })
+      .catch((cause) => {
+        if (preparationKeyRef.current === preparationKey) {
+          preparationKeyRef.current = undefined;
+          setError(cartErrorMessage(cause));
+          setBusy(false);
+        }
+      })
+      .finally(() => {
+        if (preparationKeyRef.current === preparationKey) setBusy(false);
+      });
+  }, [addressesReady, busy, checkout, client, customerSynced, paymentMethod, preparationKey, prepared, shippingReady]);
 
   if (!checkout && !error) return <p className="mt-16 text-xs uppercase tracking-[0.2em] text-steel">Loading checkout…</p>;
   if (!checkout) return <p className="mt-16 text-sm text-bone" role="alert">{error}</p>;
@@ -218,10 +433,11 @@ export function CheckoutForm() {
       <Link href="/shop" className="mt-5 inline-block border border-bone px-6 py-3 text-[10px] uppercase tracking-[0.24em] sm:mt-6">Shop products</Link>
     </div>
   );
+  const hasPreorder = checkout.items.some((item) => isPreorderCartItem(item));
 
   return (
     <div className="mt-12 grid gap-10 lg:grid-cols-[minmax(0,1fr)_420px]">
-      <form onSubmit={submitAddress} className="space-y-10" data-testid="checkout-address-form">
+      <form onSubmit={(event) => event.preventDefault()} className="space-y-10" data-testid="checkout-address-form">
         {searchParams.get("payment") === "cancelled" ? (
           <div role="status" data-testid="paypal-cancelled" className="border border-bone px-5 py-4 text-sm text-bone">
             PayPal was cancelled. The order is not marked as paid. You can review the checkout and try again later.
@@ -235,25 +451,53 @@ export function CheckoutForm() {
           <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
             <p className="text-[10px] uppercase tracking-[0.28em] text-steel">Shipping address</p>
             <label className="flex items-center gap-3 text-[10px] uppercase tracking-[0.16em] text-steel">
-              <input type="checkbox" checked={shippingSame} onChange={(event) => setShippingSame(event.target.checked)} />
+              <input type="checkbox" checked={shippingSame} onChange={(event) => {
+                resetRecaptcha();
+                preparationKeyRef.current = undefined;
+                setPrepared(undefined);
+                setShippingSame(event.target.checked);
+              }} />
               Same as billing
             </label>
           </div>
           {!shippingSame ? <AddressFields value={shipping} onChange={changeShipping} countries={countries} billing={false} /> : (
             <p className="text-sm leading-7 text-steel">Your billing address will also be used for delivery.</p>
           )}
-          <button type="submit" disabled={busy || countries.length === 0}
-            className="mt-8 w-full border border-bone px-6 py-4 text-[10px] uppercase tracking-[0.24em] text-bone transition-colors hover:bg-bone hover:text-bg disabled:cursor-not-allowed disabled:border-graphite disabled:text-steel">
-            {busy ? "Updating…" : "Update address and calculate shipping"}
-          </button>
+          <p className="mt-6 text-xs text-steel" role="status" data-testid="automatic-shipping-status">
+            {!addressesReady
+              ? "Enter shipping address to calculate delivery."
+              : busy
+                ? "Calculating shipping…"
+                : shippingRatesVisible
+                  ? "Address saved. Shipping is up to date."
+                  : "Updating your address automatically…"}
+          </p>
+          {error ? <p role="alert" className="mt-4 border border-graphite px-5 py-4 text-sm text-bone">{error}</p> : null}
         </section>
 
-        {checkout.shippingPackages.map((pkg) => (
+        {!shippingRatesVisible ? (
+          <section className="border border-graphite bg-onyx p-5 sm:p-8" data-testid="shipping-rates-suspended">
+            <p className="mb-3 text-[10px] uppercase tracking-[0.28em] text-steel">Shipping method</p>
+            <p className="text-sm text-bone" role="status">Enter shipping address to calculate delivery.</p>
+          </section>
+        ) : checkout.shippingPackages.map((pkg) => (
           <section key={pkg.packageId} className="border border-graphite bg-onyx p-5 sm:p-8" data-testid={`shipping-package-${pkg.packageId}`}>
             <p className="mb-5 text-[10px] uppercase tracking-[0.28em] text-steel">Shipping method</p>
             {pkg.rates.length === 0 ? <p className="text-sm text-bone">Shipping is currently unavailable for this destination.</p> : (
               <div className="space-y-3">
-                {pkg.rates.map((rate) => (
+                {pkg.rates.length === 1 ? pkg.rates.map((rate) => (
+                  <div key={rate.rateId} data-testid="single-shipping-rate"
+                    className="flex items-start justify-between gap-4 border border-bone p-4 text-sm text-bone">
+                    <span>
+                      <span className="block">{rate.name}</span>
+                      {rate.deliveryTime ? <span className="mt-1 block text-xs text-steel">{rate.deliveryTime}</span> : null}
+                      <span className="mt-1 block text-[10px] uppercase tracking-[0.14em] text-steel">
+                        {rate.selected ? "Selected automatically" : "Selecting automatically…"}
+                      </span>
+                    </span>
+                    <span>{formatPrice(rate.price + rate.taxes, rate.currency)}</span>
+                  </div>
+                )) : pkg.rates.map((rate) => (
                   <label key={rate.rateId} className="flex cursor-pointer items-start justify-between gap-4 border border-graphite p-4 text-sm text-bone has-[:checked]:border-bone">
                     <span className="flex gap-3">
                       <input type="radio" name={`shipping-${pkg.packageId}`} checked={rate.selected} disabled={busy}
@@ -270,11 +514,18 @@ export function CheckoutForm() {
             )}
           </section>
         ))}
-        {error ? <p role="alert" className="border border-graphite px-5 py-4 text-sm text-bone">{error}</p> : null}
       </form>
 
       <aside className="h-fit border border-graphite bg-onyx p-5 lg:sticky lg:top-28 sm:p-8" aria-label="Order summary">
         <p className="text-[10px] uppercase tracking-[0.28em] text-steel">Order summary</p>
+        {hasPreorder ? (
+          <div data-testid="preorder-checkout-notice" className="mt-5 border border-graphite p-4 text-xs leading-5 text-steel">
+            <p className="font-bold uppercase tracking-[0.2em] text-bone">Pre-order — AW26</p>
+            <p className="mt-2">Payment is collected in full when the order is placed.</p>
+            <p>Shipping timing will be communicated once production timing is confirmed.</p>
+            <p>Promotional codes do not apply to pre-order items.</p>
+          </div>
+        ) : null}
         <ul className="mt-5 divide-y divide-graphite">
           {checkout.items.map((item) => (
             <li key={item.key} className="flex items-start justify-between gap-5 py-4">
@@ -284,31 +535,74 @@ export function CheckoutForm() {
                   {item.attributes.map((attribute) => `${attribute.name}: ${attribute.value}`).join(" · ")}
                 </p> : null}
               </div>
-              <span className="text-sm text-bone">{formatPrice(item.total, item.currency)}</span>
+              <span className="text-right text-sm text-bone">
+                {isPreorderCartItem(item) ? (
+                  <span className="mb-1 block text-[9px] uppercase tracking-[0.14em] text-steel" data-testid={`checkout-access-price-${item.key}`}>
+                    Access Price
+                  </span>
+                ) : null}
+                {formatPrice(item.total, item.currency)}
+              </span>
             </li>
           ))}
         </ul>
         <dl className="mt-5 space-y-3 border-t border-graphite pt-5 text-xs uppercase tracking-[0.14em]">
           <div className="flex justify-between"><dt className="text-steel">Subtotal</dt><dd>{formatPrice(checkout.subtotal, checkout.currency)}</dd></div>
-          <div className="flex justify-between"><dt className="text-steel">Shipping</dt><dd>{formatPrice(checkout.shipping, checkout.currency)}</dd></div>
-          <div className="flex justify-between"><dt className="text-steel">Taxes</dt><dd>{formatPrice(checkout.totalTax, checkout.currency)}</dd></div>
-          <div className="flex justify-between border-t border-graphite pt-4 text-sm"><dt>Total</dt><dd data-testid="checkout-total">{formatPrice(checkout.total, checkout.currency)}</dd></div>
+          <div className="flex justify-between"><dt className="text-steel">Shipping</dt><dd>{shippingRatesVisible ? formatPrice(checkout.shipping, checkout.currency) : "—"}</dd></div>
+          <div className="flex justify-between"><dt className="text-steel">Taxes</dt><dd>{shippingRatesVisible ? formatPrice(checkout.totalTax, checkout.currency) : "—"}</dd></div>
+          <div className="flex justify-between border-t border-graphite pt-4 text-sm"><dt>Total</dt><dd data-testid="checkout-total">{shippingRatesVisible ? formatPrice(checkout.total, checkout.currency) : "—"}</dd></div>
           <div className="flex justify-between text-[10px]"><dt className="text-steel">Currency</dt><dd data-testid="checkout-currency">{checkout.currency}</dd></div>
         </dl>
-        <button type="button" disabled={busy} onClick={() => void preparePayPal()}
-          className="mt-7 w-full border border-bone px-6 py-4 text-[10px] uppercase tracking-[0.24em] text-bone transition-colors hover:bg-bone hover:text-bg disabled:cursor-not-allowed disabled:border-graphite disabled:text-steel">
-          {busy ? "Checking…" : "Review order"}
-        </button>
-        {prepared ? (
-          <div data-testid="paypal-preparation" className="mt-4 border border-graphite p-4 text-xs leading-6 text-steel">
-            <p>Your final total is {formatPrice(checkout.total, prepared.currency)}.</p>
-            {prepared.executionEnabled ? (
-              <button type="button" disabled={busy} onClick={() => void continueToPayPal()}
-                className="mt-4 w-full border border-bone px-4 py-3 text-[10px] uppercase tracking-[0.2em] text-bone">
-                Continue to PayPal
-              </button>
-            ) : <p className="mt-2 text-bone">Checkout is temporarily unavailable. Please try again later.</p>}
+        <section className="mt-7" aria-labelledby="payment-method-label">
+          <p id="payment-method-label" className="text-[10px] uppercase tracking-[0.28em] text-steel">Payment method</p>
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-3 border border-bone p-4 text-xs uppercase tracking-[0.16em] text-bone"
+            data-testid="default-card-payment-method" aria-current="true">
+            <span>Credit or Debit Card</span>
+            <span className="flex items-center gap-2" aria-label="Accepted cards">
+              <VisaMark />
+              <MastercardMark />
+            </span>
           </div>
+          <p className="mt-3 text-xs text-steel">Secure payment</p>
+          {prepared?.executionEnabled ? (
+            <div className="mt-4" data-testid="standard-card-security-verification">
+              <CheckoutRecaptcha
+                version="v3"
+                refreshKey={recaptchaRefreshKey}
+                onProof={receiveRecaptchaProof}
+              />
+            </div>
+          ) : null}
+        </section>
+        <button type="button"
+          disabled={busy || phoneMissing || !addressesReady || !customerSynced || !shippingReady || !prepared?.executionEnabled || !recaptcha}
+          onClick={() => void continueToSecurePayment()}
+          data-testid="continue-to-secure-payment"
+          className="mt-7 w-full border border-bone bg-bone px-5 py-4 text-[10px] font-bold uppercase tracking-[0.18em] text-bg transition-colors hover:bg-transparent hover:text-bone disabled:cursor-not-allowed disabled:border-graphite disabled:bg-transparent disabled:text-steel sm:px-6 sm:tracking-[0.24em]">
+          {busy ? "Checking checkout…" : "Continue to secure payment"}
+        </button>
+        {!busy && addressesReady && customerSynced && !shippingReady ? (
+          <p className="mt-3 text-xs text-steel" role="status" data-testid="shipping-selection-status">
+            Selecting the best shipping option automatically…
+          </p>
+        ) : null}
+        {!busy && addressesReady && customerSynced && shippingReady && !prepared ? (
+          <p className="mt-3 text-xs text-steel" role="status" data-testid="payment-preparation-status">
+            Preparing secure payment…
+          </p>
+        ) : null}
+        {!busy && prepared?.executionEnabled && !recaptcha ? (
+          <p className="mt-3 text-xs text-steel" role="status" data-testid="security-verification-status">
+            Completing the security check…
+          </p>
+        ) : null}
+        {!customerSynced && addressesReady ? (
+          <p className="mt-3 text-xs text-steel" role="status">Shipping is updating automatically.</p>
+        ) : null}
+        {prepared && !prepared.executionEnabled ? (
+          <p data-testid="checkout-execution-closed" className="mt-3 text-xs text-steel" role="status">
+            Checkout is temporarily unavailable. No order or payment has been created.
+          </p>
         ) : null}
         <p className="mt-6 text-[10px] leading-5 tracking-[0.08em] text-steel">
           By placing your order, you agree to our <Link className="text-bone underline underline-offset-4" href="/terms">Terms &amp; Conditions</Link> and acknowledge our <Link className="text-bone underline underline-offset-4" href="/privacy">Privacy Policy</Link>.

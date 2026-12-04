@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { fetchWooMedia } from "@/lib/media-core";
+import { selectCartSession } from "@/lib/controlled-cart-session";
 
 export const runtime = "nodejs";
 
@@ -10,8 +11,6 @@ export const runtime = "nodejs";
 // backend service by the platform ingress.
 
 const storeUrl = process.env.WC_STORE_URL;
-const CART_COOKIE = "lc_wc_cart_token";
-
 function notConfigured() {
   return NextResponse.json(
     { error: "configuration", message: "The store connection is not configured." },
@@ -35,6 +34,13 @@ async function proxy(req: NextRequest, path: string[]) {
   upstream.search = req.nextUrl.search;
   const isCartRequest = path[0] === "cart";
   const isCartRead = isCartRequest && req.method === "GET";
+  const session = selectCartSession(req.cookies);
+  if (isCartRequest && session.mode === "invalid") {
+    return NextResponse.json(
+      { error: "controlled_session_unavailable", message: "The controlled cart session is unavailable." },
+      { status: 503, headers: { "Cache-Control": "no-store" } },
+    );
+  }
   // The live store has an intermediary cache that ignores Cart-Token on
   // repeated GET URLs. A private cache buster prevents one customer's empty
   // cart response being reused for another cart session.
@@ -46,7 +52,7 @@ async function proxy(req: NextRequest, path: string[]) {
     if (value) headers.set(name, value);
   }
   if (isCartRead) headers.set("Cache-Control", "no-cache");
-  const cartToken = isCartRequest ? req.cookies.get(CART_COOKIE)?.value : undefined;
+  const cartToken = isCartRequest ? session.cartToken : undefined;
   if (cartToken) headers.set("Cart-Token", cartToken);
 
   const body = ["GET", "HEAD"].includes(req.method)
@@ -81,7 +87,7 @@ async function proxy(req: NextRequest, path: string[]) {
   const nextToken = isCartRequest ? response.headers.get("cart-token") : null;
   if (nextToken) {
     output.cookies.set({
-      name: CART_COOKIE,
+      name: session.cookieName,
       value: nextToken,
       httpOnly: true,
       sameSite: "lax",
@@ -89,6 +95,17 @@ async function proxy(req: NextRequest, path: string[]) {
       path: "/",
       maxAge: 60 * 60 * 24 * 30,
     });
+    if (session.mode === "controlled" && session.deploymentCookieName && session.deploymentKey) {
+      output.cookies.set({
+        name: session.deploymentCookieName,
+        value: session.deploymentKey,
+        httpOnly: true,
+        sameSite: "lax",
+        secure: true,
+        path: "/",
+        maxAge: 60 * 60 * 24 * 30,
+      });
+    }
   }
   return output;
 }

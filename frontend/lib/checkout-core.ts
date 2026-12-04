@@ -1,5 +1,22 @@
 import { CartApiError, mapCart, type CartSnapshot } from "./cart-core";
 import { fallbackCountries } from "./countries";
+import type { Attribution } from "./attribution";
+import {
+  AW26_PREORDER_END,
+  AW26_PREORDER_SALES_ENABLED,
+  AW26_PREORDER_START,
+  AW26_CONTROLLED_TEST_PRODUCT_ID,
+  controlledTestPriceForVariation,
+  controlledTestPriceModeEnabled,
+  isExcludedPreorderCartItem,
+  isPreorderCartItem,
+  MIXED_CART_MESSAGE,
+  PREORDER_CLOSED_MESSAGE,
+  PREORDER_COUPON_MESSAGE,
+  preorderForProduct,
+  preorderProductIdForCartItem,
+  sanitizePreorderAttribution,
+} from "./preorder";
 
 type Fetcher = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 type JsonRecord = Record<string, unknown>;
@@ -39,6 +56,7 @@ export interface ShippingRate {
 
 export interface ShippingPackage {
   packageId: number;
+  destination: CheckoutAddress;
   rates: ShippingRate[];
 }
 
@@ -60,17 +78,62 @@ export interface WooCountry {
   code: string;
   name: string;
   states: { code: string; name: string }[];
+  stateMode: "select" | "text" | "none";
+  stateRequired: boolean;
+  postcodeRequired: boolean;
+  postcodeHidden: boolean;
+}
+
+export const PAYPAL_PAYMENT_GATEWAYS = {
+  PAYPAL_WALLET: "ppcp-gateway",
+  PAYPAL_STANDARD_CARD: "ppcp-card-button-gateway",
+} as const;
+
+export type PayPalPaymentMethod = keyof typeof PAYPAL_PAYMENT_GATEWAYS;
+export type PayPalGatewayId = (typeof PAYPAL_PAYMENT_GATEWAYS)[PayPalPaymentMethod];
+
+export function parsePayPalPaymentMethod(value: unknown): PayPalPaymentMethod {
+  if (value === "PAYPAL_WALLET" || value === "PAYPAL_STANDARD_CARD") return value;
+  throw new CartApiError("The selected payment method is not allowed.", 400, "payment_method_not_allowed");
+}
+
+export function paypalGatewayForPaymentMethod(paymentMethod: PayPalPaymentMethod): PayPalGatewayId {
+  return PAYPAL_PAYMENT_GATEWAYS[parsePayPalPaymentMethod(paymentMethod)];
 }
 
 export interface PayPalCheckoutPayload extends CheckoutCustomerPayload {
-  payment_method: "ppcp-gateway";
+  payment_method: PayPalGatewayId;
   payment_data: { key: string; value: string }[];
   expected_total: string;
+  extensions?: {
+    "lock-city-preorder"?: Attribution;
+    ppcp_recaptcha?: RecaptchaProof;
+  };
+}
+
+export interface RecaptchaProof {
+  token: string;
+  version: "v2" | "v3";
+}
+
+export interface TimedRecaptchaProof {
+  proof: RecaptchaProof;
+  receivedAt: number;
+}
+
+export const RECAPTCHA_PROOF_MAX_AGE_MS = 90_000;
+
+export interface PreorderValidationOptions {
+  salesEnabled?: boolean;
+  now?: Date;
+  allowedProductId?: number;
+  allowOutsideWindow?: boolean;
 }
 
 export interface CheckoutPreparation {
   ready: boolean;
-  gateway: "ppcp-gateway";
+  paymentMethod: PayPalPaymentMethod;
+  gateway: PayPalGatewayId;
   currency: "USD";
   expectedTotal: string;
   selectedShippingRates: string[];
@@ -115,6 +178,38 @@ function mapAddress(value: unknown): CheckoutAddress {
   return output;
 }
 
+const shippingDestinationKeys = ["country", "state", "postcode", "city", "address_1"] as const;
+
+function normalizedDestinationField(key: (typeof shippingDestinationKeys)[number], value: string): string {
+  const normalized = value.normalize("NFKC").trim().replace(/\s+/g, " ");
+  if (key === "postcode") return normalized.replace(/\s+/g, "").toLocaleUpperCase();
+  return normalized.toLocaleUpperCase();
+}
+
+export function hasCheckoutAddressLocation(address: CheckoutAddress): boolean {
+  return shippingDestinationKeys.some((key) => address[key].trim().length > 0);
+}
+
+/**
+ * Shipping prices are safe to render only when every Woo package declares the
+ * same destination currently visible in the checkout form. This deliberately
+ * fails closed for missing or partial package destinations so a previous
+ * session's rates can never leak into a newly edited address.
+ */
+export function shippingRatesMatchAddress(checkout: CheckoutSnapshot, address: CheckoutAddress): boolean {
+  if (!checkout.needsShipping) return true;
+  if (!checkout.hasCalculatedShipping || checkout.shippingPackages.length === 0) return false;
+  if (!hasCheckoutAddressLocation(address)) return false;
+  return checkout.shippingPackages.every((pkg) => shippingDestinationKeys.every((key) => {
+    const expected = normalizedDestinationField(key, address[key]);
+    const actual = normalizedDestinationField(key, pkg.destination[key]);
+    if (key === "country" || key === "city" || key === "address_1") {
+      return expected.length > 0 && actual === expected;
+    }
+    return actual === expected;
+  }));
+}
+
 function cleanField(value: unknown, label: string, max = 200): string {
   if (typeof value !== "string") throw new CartApiError(`${label} is invalid.`);
   const cleaned = value.trim();
@@ -132,18 +227,21 @@ function validateAddress(address: CheckoutAddress, billing: boolean): CheckoutAd
     address_1: cleanField(address.address_1, "Address", 200),
     address_2: cleanField(address.address_2 ?? "", "Address line 2", 200),
     city: cleanField(address.city, "City", 100),
-    state: cleanField(address.state, "Region", 100).toUpperCase(),
+    state: cleanField(address.state, "Region", 100),
     postcode: cleanField(address.postcode, "Postal code", 30),
     country: cleanField(address.country, "Country", 2).toUpperCase(),
   };
   for (const [key, label] of [
     ["first_name", "First name"], ["last_name", "Last name"],
-    ["address_1", "Address"], ["city", "City"], ["postcode", "Postal code"], ["country", "Country"],
+    ["address_1", "Address"], ["city", "City"], ["country", "Country"],
   ] as const) {
     if (!normalized[key]) throw new CartApiError(`${label} is required.`);
   }
   if (!/^[A-Z]{2}$/.test(normalized.country)) throw new CartApiError("Country is invalid.");
   const phone = cleanField(address.phone ?? "", "Phone", 40);
+  if (billing && !phone) {
+    throw new CartApiError("Phone is required.", 400, "phone_required");
+  }
   if (phone) normalized.phone = phone;
   if (billing) {
     const email = cleanField(address.email ?? "", "Email", 254).toLowerCase();
@@ -179,6 +277,7 @@ export function mapCheckoutCart(raw: unknown): CheckoutSnapshot {
     const rates = Array.isArray(pkg.shipping_rates) ? pkg.shipping_rates : [];
     return [{
       packageId,
+      destination: mapAddress(pkg.destination),
       rates: rates.flatMap((candidate): ShippingRate[] => {
         const rate = record(candidate);
         const rateId = text(rate.rate_id);
@@ -220,9 +319,16 @@ export function mapCheckoutCart(raw: unknown): CheckoutSnapshot {
   };
 }
 
-export function buildPayPalCheckoutPayload(rawCart: unknown): PayPalCheckoutPayload {
+export function buildPayPalCheckoutPayload(
+  rawCart: unknown,
+  paymentMethod: PayPalPaymentMethod,
+  attribution: Attribution = {},
+  preorderOptions?: PreorderValidationOptions,
+  recaptcha?: RecaptchaProof,
+): PayPalCheckoutPayload {
   const cart = record(rawCart);
   const snapshot = mapCheckoutCart(rawCart);
+  const preorderItems = assertPreorderCheckoutPolicies(rawCart, snapshot, preorderOptions);
   if (snapshot.items.length === 0) throw new CartApiError("The WooCommerce cart is empty.");
   if (snapshot.currency !== "USD") throw new CartApiError("This checkout only accepts WooCommerce totals in USD.");
   if (snapshot.needsShipping) {
@@ -232,19 +338,135 @@ export function buildPayPalCheckoutPayload(rawCart: unknown): PayPalCheckoutPayl
     }
   }
   const addresses = buildCustomerPayload(mapAddress(cart.billing_address), mapAddress(cart.shipping_address));
-  return {
+  const payload: PayPalCheckoutPayload = {
     ...addresses,
-    payment_method: "ppcp-gateway",
+    payment_method: paypalGatewayForPaymentMethod(paymentMethod),
     payment_data: [],
     expected_total: snapshot.expectedTotal,
   };
+  if (preorderItems.length > 0) {
+    payload.extensions = { "lock-city-preorder": sanitizePreorderAttribution(attribution) };
+  }
+  if (recaptcha) {
+    const proof = sanitizeRecaptchaProof(recaptcha);
+    payload.extensions = { ...payload.extensions, ppcp_recaptcha: proof };
+  }
+  return payload;
+}
+
+export function sanitizeRecaptchaProof(value: unknown): RecaptchaProof {
+  const source = record(value);
+  const token = text(source.token).trim();
+  const version = source.version;
+  if ((version !== "v2" && version !== "v3") || token.length < 20 || token.length > 4096
+      || /[\u0000-\u001f\u007f]/.test(token)) {
+    throw new CartApiError("Complete the CAPTCHA verification before continuing.", 400, "recaptcha_required");
+  }
+  return { token, version };
+}
+
+export function requireFreshRecaptchaProof(
+  value: TimedRecaptchaProof | undefined,
+  now = Date.now(),
+): RecaptchaProof {
+  if (!value) {
+    throw new CartApiError(
+      "Complete the security verification before continuing.",
+      400,
+      "recaptcha_required",
+    );
+  }
+  const age = now - value.receivedAt;
+  if (!Number.isFinite(value.receivedAt) || age < 0 || age > RECAPTCHA_PROOF_MAX_AGE_MS) {
+    throw new CartApiError(
+      "The security verification expired. Complete it again.",
+      400,
+      "recaptcha_expired",
+    );
+  }
+  return sanitizeRecaptchaProof(value.proof);
+}
+
+export function assertPreorderCheckoutPolicies(
+  rawCart: unknown,
+  snapshot = mapCheckoutCart(rawCart),
+  options: PreorderValidationOptions = {},
+): CartSnapshot["items"] {
+  const source = record(rawCart);
+  if (snapshot.items.some(isExcludedPreorderCartItem)) {
+    throw new CartApiError("This AW26 product is not available for pre-order.", 409, "preorder_product_excluded");
+  }
+  const validationNow = options.now ?? new Date();
+  const preorderItems = snapshot.items.filter((item) => isPreorderCartItem(item, validationNow));
+  if (preorderItems.length === 0) return [];
+  const hasPreorder = snapshot.items.some((item) => isPreorderCartItem(item, validationNow));
+  const hasInStock = snapshot.items.some((item) => !isPreorderCartItem(item, validationNow));
+  if (hasPreorder && hasInStock) throw new CartApiError(MIXED_CART_MESSAGE, 409, "mixed_cart_not_allowed");
+  if (options.allowedProductId !== undefined && preorderItems.some(
+    (item) => preorderProductIdForCartItem(item) !== options.allowedProductId,
+  )) {
+    throw new CartApiError("This AW26 product is not available for the controlled test.", 409, "preorder_product_not_allowed");
+  }
+  const salesEnabled = options.salesEnabled ?? AW26_PREORDER_SALES_ENABLED;
+  const now = validationNow.getTime();
+  const insideWindow = Number.isFinite(now)
+    && now >= Date.parse(AW26_PREORDER_START) && now <= Date.parse(AW26_PREORDER_END);
+  if (!salesEnabled || (!insideWindow && options.allowOutsideWindow !== true)) {
+    throw new CartApiError(PREORDER_CLOSED_MESSAGE, 409, "preorder_sales_closed");
+  }
+  const coupons = Array.isArray(source.coupons) ? source.coupons : [];
+  if (hasPreorder && coupons.length > 0) {
+    throw new CartApiError(PREORDER_COUPON_MESSAGE, 409, "preorder_coupon_not_allowed");
+  }
+  for (const item of preorderItems) {
+    const productId = preorderProductIdForCartItem(item);
+    const config = preorderForProduct(productId, salesEnabled, validationNow);
+    const controlledPrice = controlledTestPriceForVariation(productId, item.variationId);
+    if (controlledTestPriceModeEnabled() && productId === AW26_CONTROLLED_TEST_PRODUCT_ID
+        && controlledPrice === undefined) {
+      throw new CartApiError(
+        "Only size L is available during this controlled test.",
+        409,
+        "controlled_test_variation_not_allowed",
+      );
+    }
+    const expectedUnitPrice = controlledPrice ?? config?.preorderPrice;
+    const expectedLine = expectedUnitPrice !== undefined ? expectedUnitPrice * item.qty : Number.NaN;
+    if (!config || item.currency !== "USD"
+        || Math.abs(item.regularPrice - config.regularPrice) > 0.001
+        || expectedUnitPrice === undefined
+        || Math.abs(item.price - expectedUnitPrice) > 0.001
+        || Math.abs(item.subtotal - expectedLine) > 0.001
+        || Math.abs(item.total - expectedLine) > 0.001) {
+      throw new CartApiError("The pre-order price could not be verified.", 409, "preorder_price_mismatch");
+    }
+  }
+  return preorderItems;
 }
 
 function readableError(payload: unknown, fallback: string): { message: string; code?: string } {
   const body = record(payload);
+  const data = record(body.data);
+  const details = record(data.details);
+  const addressDetails = [record(details.billing_address), record(details.shipping_address)]
+    .find((detail) => typeof detail.code === "string" || typeof detail.message === "string");
+  const nestedCode = text(addressDetails?.code);
+  if (nestedCode === "invalid_state") {
+    return { message: "Choose a valid region from the list.", code: nestedCode };
+  }
+  if (nestedCode === "invalid_postcode") {
+    return { message: "Enter a valid postal code for this address.", code: nestedCode };
+  }
+  if (nestedCode === "invalid_phone" || nestedCode === "phone_required") {
+    return { message: "Enter a valid phone number.", code: nestedCode };
+  }
+  if (body.code === "rest_invalid_param" && Object.keys(details).length > 0) {
+    return { message: "Check the address fields and try again.", code: "invalid_address" };
+  }
   const raw = typeof body.message === "string" ? body.message : fallback;
   const message = raw.replace(/<[^>]*>/g, " ").replace(/&nbsp;/g, " ").replace(/\s+/g, " ").trim();
-  return { message: message || fallback, code: typeof body.code === "string" ? body.code : undefined };
+  const upstreamCode = typeof body.code === "string" ? body.code : body.error;
+  return { message: message || fallback, code: typeof upstreamCode === "string" ? upstreamCode : undefined };
 }
 
 export function extractPayPalRedirect(payload: unknown): string {
@@ -265,9 +487,11 @@ export function extractPayPalRedirect(payload: unknown): string {
   return redirect.toString();
 }
 
-export function parsePreparation(payload: unknown): CheckoutPreparation {
+export function parsePreparation(payload: unknown, expectedMethod: PayPalPaymentMethod): CheckoutPreparation {
   const source = record(payload);
-  if (source.ready !== true || source.gateway !== "ppcp-gateway" || source.currency !== "USD") {
+  const gateway = paypalGatewayForPaymentMethod(expectedMethod);
+  if (source.ready !== true || source.payment_method !== expectedMethod
+      || source.gateway !== gateway || source.currency !== "USD") {
     throw new CartApiError("Checkout preparation returned an invalid response.");
   }
   const expectedTotal = text(source.expected_total);
@@ -277,7 +501,8 @@ export function parsePreparation(payload: unknown): CheckoutPreparation {
     : [];
   return {
     ready: true,
-    gateway: "ppcp-gateway",
+    paymentMethod: expectedMethod,
+    gateway,
     currency: "USD",
     expectedTotal,
     selectedShippingRates: selected,
@@ -287,6 +512,17 @@ export function parsePreparation(payload: unknown): CheckoutPreparation {
 
 export class WooCheckoutClient {
   constructor(private readonly fetcher: Fetcher = (input, init) => fetch(input, init)) {}
+
+  async startFreshSession(): Promise<void> {
+    const response = await this.fetcher("/checkout/fresh-session", {
+      method: "POST", credentials: "same-origin", cache: "no-store",
+    });
+    const payload = await response.json().catch(() => null);
+    if (!response.ok) {
+      const error = readableError(payload, `Could not start a fresh checkout session (${response.status}).`);
+      throw new CartApiError(error.message, response.status, error.code);
+    }
+  }
 
   private async request(method: string, path: string, body?: unknown): Promise<unknown> {
     let response: Response;
@@ -314,10 +550,35 @@ export class WooCheckoutClient {
   }
 
   async getCountries(): Promise<WooCountry[]> {
-    // Woo Store API has no stable public countries route in this installation.
-    // Country names are presentation-only; Woo remains authoritative for
-    // address validation, serviceability, taxes and shipping rates.
-    return fallbackCountries();
+    const officialCountries = fallbackCountries();
+    let raw: unknown;
+    try { raw = await this.request("GET", "/store/data/countries"); }
+    catch (error) {
+      if (error instanceof CartApiError && error.status === 404) return fallbackCountries();
+      throw error;
+    }
+    if (!Array.isArray(raw)) throw new CartApiError("WooCommerce returned invalid country data.");
+    const remoteByCode = new Map(raw.flatMap((entry): [string, { name: string; states: { code: string; name: string }[] }][] => {
+      const country = record(entry);
+      const code = text(country.code).toUpperCase();
+      const name = text(country.name);
+      if (!/^[A-Z]{2}$/.test(code) || !name) return [];
+      const states = Array.isArray(country.states) ? country.states.flatMap((item): { code: string; name: string }[] => {
+        const state = record(item);
+        const stateCode = text(state.code);
+        const stateName = text(state.name);
+        return stateCode && stateName ? [{ code: stateCode, name: stateName }] : [];
+      }) : [];
+      return [[code, { name, states }]];
+    }));
+    return officialCountries.map((official) => {
+      const remote = remoteByCode.get(official.code);
+      return {
+        ...official,
+        name: remote?.name ?? official.name,
+        states: remote?.states.length ? remote.states : official.states,
+      };
+    });
   }
 
   async updateCustomer(payload: CheckoutCustomerPayload): Promise<CheckoutSnapshot> {
@@ -332,11 +593,22 @@ export class WooCheckoutClient {
     }));
   }
 
-  async preparePayPal(): Promise<CheckoutPreparation> {
-    return parsePreparation(await this.request("POST", "/checkout/prepare", {}));
+  async preparePayPal(paymentMethod: PayPalPaymentMethod): Promise<CheckoutPreparation> {
+    return parsePreparation(await this.request("POST", "/checkout/prepare", { paymentMethod }), paymentMethod);
   }
 
-  async executePayPal(): Promise<string> {
-    return extractPayPalRedirect(await this.request("POST", "/checkout/execute", {}));
+  async executePayPal(
+    paymentMethod: PayPalPaymentMethod,
+    attribution: Attribution = {},
+    recaptcha?: RecaptchaProof,
+  ): Promise<string> {
+    const body: Record<string, unknown> = {
+      paymentMethod,
+      attribution: sanitizePreorderAttribution(attribution),
+    };
+    body.recaptcha = sanitizeRecaptchaProof(recaptcha);
+    return extractPayPalRedirect(await this.request("POST", "/checkout/execute", {
+      ...body,
+    }));
   }
 }

@@ -6,12 +6,20 @@ const Module = require('node:module');
 const ts = require('typescript');
 
 const filename = join(__dirname, '../lib/cart-core.ts');
+const originalLoad = Module._load;
+Module._load = function loadCartDependency(request, parent, isMain) {
+  if (request === './staging-aw26') {
+    return { stagingCanonicalProductIdForWooItem: () => undefined };
+  }
+  return originalLoad.call(this, request, parent, isMain);
+};
 const compiled = new Module(filename, module);
 compiled.filename = filename;
 compiled.paths = module.paths;
 compiled._compile(ts.transpileModule(readFileSync(filename, 'utf8'), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText, filename);
+Module._load = originalLoad;
 const { CartApiError, CartRequestEpoch, WooCartClient, buildAddItemPayload, cartErrorMessage, mapCart } = compiled.exports;
 
 const rawCart = (items = []) => ({

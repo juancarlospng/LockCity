@@ -4,6 +4,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import type { Product, ProductVariant } from "./types";
 import { CartRequestEpoch, WooCartClient, buildAddItemPayload, cartErrorMessage, emptyCart, type CartSnapshot } from "./cart-core";
 import { addToCart as trackAddToCart, removeFromCart as trackRemoveFromCart, viewCart } from "./analytics";
+import { mixedCartViolation, preorderSalesViolation } from "./preorder";
 
 interface CartContextValue extends CartSnapshot {
   isOpen: boolean;
@@ -68,6 +69,13 @@ export function CartProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const addItem = useCallback(async (product: Product, variant: ProductVariant) => {
+    const salesError = preorderSalesViolation(
+      product.canonicalProductId ?? product.wooProductId ?? 0,
+      product.preorder?.salesEnabled,
+    );
+    if (salesError) throw new Error(salesError);
+    const policyError = mixedCartViolation(cart.items, product.canonicalProductId ?? product.wooProductId ?? 0);
+    if (policyError) throw new Error(policyError);
     const payload = buildAddItemPayload(product, variant);
     await mutate(() => client.addItem(payload));
     trackAddToCart({
@@ -76,7 +84,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
       item_category: product.category, price: variant.price ?? product.price, quantity: 1,
     });
     setIsOpen(true);
-  }, [client, mutate]);
+  }, [cart.items, client, mutate]);
 
   const removeItem = useCallback(async (key: string) => {
     const item = cart.items.find((candidate) => candidate.key === key);

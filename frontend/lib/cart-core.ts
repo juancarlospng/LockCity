@@ -1,4 +1,5 @@
 import type { CartItem, Product, ProductVariant } from "./types";
+import { stagingCanonicalProductIdForWooItem } from "./staging-aw26";
 
 export interface CartSnapshot {
   items: CartItem[];
@@ -103,11 +104,17 @@ export function mapCart(raw: unknown): CartSnapshot {
     const images = Array.isArray(item.images) ? item.images : [];
     const firstImage = images[0] && typeof images[0] === "object" ? images[0] as Record<string, unknown> : {};
     const findAttribute = (pattern: RegExp) => variation.find((attribute) => pattern.test(attribute.name))?.value;
-    return {
-      key: item.key,
+    const mappedIds = {
       id,
       productId: isVariation ? undefined : id,
       variationId: isVariation ? id : undefined,
+      sku: typeof item.sku === "string" ? item.sku : undefined,
+    };
+    const canonicalProductId = stagingCanonicalProductIdForWooItem(mappedIds);
+    return {
+      key: item.key,
+      ...mappedIds,
+      ...(canonicalProductId ? { canonicalProductId } : {}),
       type: isVariation ? "variation" : "simple",
       qty,
       quantityLimits: {
@@ -116,7 +123,6 @@ export function mapCart(raw: unknown): CartSnapshot {
       },
       name: typeof item.name === "string" ? item.name : `Product ${id}`,
       slug: slugFromPermalink(item.permalink),
-      sku: typeof item.sku === "string" ? item.sku : undefined,
       price: amount(prices.price, itemMinorUnit),
       regularPrice: amount(prices.regular_price, itemMinorUnit),
       salePrice: amount(prices.sale_price, itemMinorUnit),
@@ -183,6 +189,10 @@ export function cartErrorMessage(error: unknown): string {
   const code = error instanceof CartApiError ? (error.code ?? "").toLocaleLowerCase() : "";
   const detail = error.message.toLocaleLowerCase();
 
+  if (/invalid_state/.test(code) || /valid .*region|valid region/.test(detail)) return "Choose your region from the list.";
+  if (/invalid_postcode/.test(code) || /valid postal code/.test(detail)) return "Enter a valid postal code.";
+  if (/invalid_address/.test(code) || /check the address fields/.test(detail)) return "Check the address fields shown above.";
+  if (/invalid_phone|phone_required/.test(code) || /valid phone|phone is required/.test(detail)) return "Enter a valid phone number.";
   if (/billing region/.test(detail)) return "Select the billing region.";
   if (/shipping region/.test(detail)) return "Select the shipping region.";
   if (/calculate shipping/.test(detail)) return "Enter your address to calculate shipping before continuing.";
@@ -190,6 +200,12 @@ export function cartErrorMessage(error: unknown): string {
   if (/out.of.stock|stock/.test(code) || /out of stock|sold out/.test(detail)) return "This item is currently out of stock.";
   if (/quantity/.test(code) || /quantity/.test(detail)) return "That quantity is currently unavailable.";
   if (/variation/.test(code) || /variation|combination|option/.test(detail)) return "This option is currently unavailable.";
+  if (/pre-order and in-stock/.test(detail)) return "Pre-order and in-stock items must be placed in separate orders.";
+  if (/promotional codes/.test(detail)) return "Promotional codes do not apply to pre-order items.";
+  if (/pre-order is not open/.test(detail)) return "AW26 pre-order is not open yet.";
+  if (/recaptcha|captcha|security verification/.test(`${code} ${detail}`)) {
+    return "Please complete the security verification and try again.";
+  }
   if (/checkout_execution_disabled|redirect|payment|gateway/.test(`${code} ${detail}`)) {
     return "We couldn’t start your payment. Please try again later.";
   }

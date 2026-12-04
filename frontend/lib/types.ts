@@ -25,6 +25,7 @@ export interface ProductVariant {
   price?: number;
   regularPrice?: number;
   salePrice?: number;
+  controlledTestPrice?: number;
   currency?: string;
   attributes?: { name: string; value: string }[];
   detailsState?: "unresolved" | "resolved";
@@ -80,6 +81,25 @@ export interface ProductSizeGuideContent {
   };
 }
 
+export interface ProductPreorder {
+  commerceMode: "PRE_ORDER";
+  regularPrice: number;
+  preorderPrice: number;
+  preorderStart: string;
+  preorderEnd: string;
+  timezone: string;
+  chargeAtOrder: boolean;
+  allowCoupons: false;
+  allowAffiliateDiscount: false;
+  allowAffiliateAttribution: true;
+  allowCancellation: false;
+  allowMixedCart: false;
+  fulfillmentHold: true;
+  fulfillmentDate: null;
+  affiliateCommissionRate: null;
+  salesEnabled: boolean;
+}
+
 export interface Product {
   type: string;
   categories: ProductCategory[];
@@ -110,8 +130,11 @@ export interface Product {
   wooProductId?: number;
   /** Actual Woo parent ID when an isolated staging import remaps public IDs. */
   wooCartProductId?: number;
+  canonicalProductId?: number;
   printfulProductId?: string;
   previewOnly?: boolean;
+  commerceMode?: "STANDARD" | "PRE_ORDER";
+  preorder?: ProductPreorder;
   variants: ProductVariant[];
 }
 
@@ -161,6 +184,7 @@ export interface CartItem {
   key: string;
   id: number;
   productId?: number;
+  canonicalProductId?: number;
   variationId?: number;
   type: "simple" | "variation";
   qty: number;

@@ -1,45 +1,40 @@
 import { cookies } from "next/headers";
-import { buildPayPalCheckoutPayload, extractPayPalRedirect } from "@/lib/checkout-core";
-import { isCheckoutExecutionEnabled, sanitizedWooResponse, WC_CART_COOKIE, wooStoreRequest } from "@/lib/woocommerce-server";
-import { AFFILIATE_REFERRAL_COOKIE, ReferralTokenError, referralCheckoutExtension } from "@/lib/referral-core";
+import { buildPayPalCheckoutPayload, extractPayPalRedirect, parsePayPalPaymentMethod, sanitizeRecaptchaProof } from "@/lib/checkout-core";
+import { sanitizePreorderAttribution } from "@/lib/preorder";
+import { cartTokenForRequest, isPayPalExecutionEnabled, preorderTestConfiguration, sanitizedWooResponse, wooStoreRequest } from "@/lib/woocommerce-server";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-export async function POST() {
-  if (!isCheckoutExecutionEnabled()) {
-    return Response.json({
-      error: "checkout_execution_disabled",
-      message: "PayPal checkout execution is disabled for this deployment.",
-    }, { status: 403, headers: { "Cache-Control": "no-store" } });
-  }
+export async function POST(request: Request) {
   try {
-    const cookieStore = await cookies();
-    const token = cookieStore.get(WC_CART_COOKIE)?.value ?? "";
+    const raw = await request.text();
+    if (raw.length > 8192) throw new Error("Invalid checkout request.");
+    const input = raw ? JSON.parse(raw) as unknown : {};
+    if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("Invalid checkout request.");
+    const source = input as Record<string, unknown>;
+    if (Object.keys(source).some((key) => key !== "paymentMethod" && key !== "attribution" && key !== "recaptcha")) throw new Error("Invalid checkout request.");
+    const paymentMethod = parsePayPalPaymentMethod(source.paymentMethod);
+    if (!isPayPalExecutionEnabled(paymentMethod)) {
+      return Response.json({
+        code: "checkout_execution_disabled",
+        message: "The selected PayPal payment method is disabled for this deployment.",
+      }, { status: 403, headers: { "Cache-Control": "no-store" } });
+    }
+    const attribution = sanitizePreorderAttribution(source.attribution);
+    const recaptcha = sanitizeRecaptchaProof(source.recaptcha);
+    const token = cartTokenForRequest(await cookies());
     const cart = await wooStoreRequest("cart", token, { method: "GET" });
-    const referralToken = cookieStore.get(AFFILIATE_REFERRAL_COOKIE)?.value;
-    const referralExtension = referralCheckoutExtension(
-      referralToken,
-      process.env.LOCK_CITY_AFFILIATE_REFERRAL_SECRET ?? "",
-    );
-    const basePayload = buildPayPalCheckoutPayload(cart);
-    const payload = referralExtension
-      ? { ...basePayload, extensions: referralExtension }
-      : basePayload;
+    const payload = buildPayPalCheckoutPayload(cart, paymentMethod, attribution, preorderTestConfiguration(), recaptcha);
+    const requestId = crypto.randomUUID();
     const result = await wooStoreRequest("checkout", token, {
       method: "POST",
       body: JSON.stringify(payload),
-    });
+    }, { requestId });
     return Response.json({ redirect_url: extractPayPalRedirect(result) }, {
       headers: { "Cache-Control": "no-store" },
     });
   } catch (error) {
-    if (error instanceof ReferralTokenError) {
-      return Response.json({ error: "invalid_affiliate_referral" }, {
-        status: 400,
-        headers: { "Cache-Control": "no-store" },
-      });
-    }
     return sanitizedWooResponse(error);
   }
 }
