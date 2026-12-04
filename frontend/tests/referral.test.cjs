@@ -75,6 +75,17 @@ test('checkout accepts only a valid signed token and never a browser affiliate i
   assert.throws(() => referralCheckoutExtension('browser-forged-affiliate-id', secret), /invalid/i);
 });
 
+test('WordPress treats Woo optional empty referral as direct traffic but still rejects forged tokens', () => {
+  const bridge = readFileSync(join(
+    __dirname,
+    '../../wordpress/lock-city-operator-bridge/lock-city-operator-bridge.php',
+  ), 'utf8');
+  const emptyCheck = bridge.indexOf("! array_key_exists( 'token', $payload ) || '' === $payload['token']");
+  const verification = bridge.indexOf("$referral = self::verified_referral( $payload['token'] )");
+  const rejection = bridge.indexOf("'lock_city_invalid_affiliate_referral'");
+  assert.ok(emptyCheck >= 0 && verification > emptyCheck && rejection > verification);
+});
+
 test('route contract sets a secure HttpOnly SameSite cookie and invalid slugs do not clear it', () => {
   const route = readFileSync(join(__dirname, '../app/r/[slug]/route.ts'), 'utf8');
   assert.match(route, /httpOnly:\s*true/);

@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Lock City Operator Bridge
  * Description: Narrow, idempotent Woo-side commands for the Lock City Operator API.
- * Version: 0.2.0
+ * Version: 0.3.1
  *
  * @package LockCity
  */
@@ -153,7 +153,10 @@ final class Lock_City_Operator_Bridge {
 		$payload    = is_array( $extensions ) && isset( $extensions[ self::REFERRAL_NAMESPACE ] )
 			&& is_array( $extensions[ self::REFERRAL_NAMESPACE ] )
 			? $extensions[ self::REFERRAL_NAMESPACE ] : array();
-		if ( ! array_key_exists( 'token', $payload ) ) {
+		// Woo may materialize the registered optional string as an empty value.
+		// An empty token means direct traffic; a non-empty invalid token remains a
+		// hard failure so a browser cannot forge affiliate attribution.
+		if ( ! array_key_exists( 'token', $payload ) || '' === $payload['token'] ) {
 			return;
 		}
 		$referral = self::verified_referral( $payload['token'] );
