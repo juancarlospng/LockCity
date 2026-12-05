@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Lock City V2 Return Bridge
  * Description: Validates WooCommerce PayPal returns before handing a one-time result to Lock City V2.
- * Version: 0.2.1
+ * Version: 0.2.3
  * Requires PHP: 7.4
  * Requires Plugins: woocommerce, woocommerce-paypal-payments
  */
@@ -10,15 +10,29 @@
 defined( 'ABSPATH' ) || exit;
 
 function lc_v2_frontend_url(): string {
+	if ( lc_v2_is_staging_host() ) {
+		return 'https://lock-city-staging.vercel.app';
+	}
 	$url = defined( 'LOCK_CITY_V2_URL' ) ? (string) LOCK_CITY_V2_URL : 'https://lock-city.vercel.app';
 	return untrailingslashit( esc_url_raw( $url ) );
 }
 
+function lc_v2_is_staging_host(): bool {
+	$host = isset( $_SERVER['HTTP_HOST'] ) ? strtolower( sanitize_text_field( wp_unslash( $_SERVER['HTTP_HOST'] ) ) ) : '';
+	return 'pruebasv2.lockcityclothes.com' === preg_replace( '/:\d+$/', '', $host );
+}
+
 function lc_v2_bridge_secret(): string {
+	$stored = (string) get_option( 'lc_v2_bridge_secret', '' );
+	// Staging administrators rotate this isolated secret from the plugin screen.
+	// Production continues to prefer the deployment-managed constant.
+	if ( lc_v2_is_staging_host() && strlen( $stored ) >= 32 ) {
+		return $stored;
+	}
 	if ( defined( 'LOCK_CITY_V2_BRIDGE_SECRET' ) ) {
 		return (string) LOCK_CITY_V2_BRIDGE_SECRET;
 	}
-	return (string) get_option( 'lc_v2_bridge_secret', '' );
+	return $stored;
 }
 
 function lc_v2_store_bridge_secret( string $secret ): bool {

@@ -104,6 +104,15 @@ test('WordPress bridge secret settings are admin-only, nonce-protected and never
   assert.doesNotMatch(source, /value="<\?php echo[^\n]*bridge_secret/);
 });
 
+test('WordPress bridge permits isolated staging secret rotation without changing Production precedence', () => {
+  const source = readFileSync(join(__dirname, '../../wordpress/lock-city-v2-return-bridge/lock-city-v2-return-bridge.php'), 'utf8');
+  assert.match(source, /function lc_v2_is_staging_host\(\): bool/);
+  assert.match(source, /pruebasv2\.lockcityclothes\.com/);
+  assert.match(source, /return 'https:\/\/lock-city-staging\.vercel\.app'/);
+  assert.match(source, /lc_v2_is_staging_host\(\) && strlen\( \$stored \) >= 32/);
+  assert.match(source, /if \( defined\( 'LOCK_CITY_V2_BRIDGE_SECRET' \) \)/);
+});
+
 test('generic Store API proxy blocks a direct checkout POST', () => {
   const source = readFileSync(join(__dirname, '../app/store/[...path]/route.ts'), 'utf8');
   assert.match(source, /path\[0\] === "checkout" && req\.method !== "GET"/);
