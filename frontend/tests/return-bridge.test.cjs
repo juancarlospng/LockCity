@@ -72,6 +72,19 @@ test('WordPress bridge keeps keys server-side and validates payment before V2 su
   assert.ok(source.indexOf('delete_transient( $key )') < source.lastIndexOf('lc_v2_verified_order_result( $record )'));
 });
 
+test('WordPress bridge restores the enabled Standard Card gateway only during the PayPal return', () => {
+  const source = readFileSync(join(__dirname, '../../wordpress/lock-city-v2-return-bridge/lock-city-v2-return-bridge.php'), 'utf8');
+  assert.match(source, /function lc_v2_is_paypal_gateway/);
+  assert.match(source, /array\( 'ppcp-gateway', 'ppcp-card-button-gateway' \)/);
+  assert.match(source, /woocommerce_available_payment_gateways/);
+  assert.match(source, /'ppc-return-url' !== \$endpoint/);
+  assert.match(source, /isset\( \$methods\['ppcp-card-button-gateway'\] \)/);
+  assert.match(source, /\$gateways\['ppcp-card-button-gateway'\]/);
+  assert.match(source, /'yes' === \$card->enabled/);
+  assert.match(source, /999/);
+  assert.doesNotMatch(source, /update_option\([^\n]*ppcp-card-button-gateway/);
+});
+
 test('paid cart cleanup requires the signed server result and is idempotent', () => {
   const route = readFileSync(join(__dirname, '../app/order-confirmation/finalize/route.ts'), 'utf8');
   const page = readFileSync(join(__dirname, '../app/order-confirmation/page.tsx'), 'utf8');

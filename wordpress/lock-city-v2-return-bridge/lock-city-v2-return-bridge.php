@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Lock City V2 Return Bridge
  * Description: Validates WooCommerce PayPal returns before handing a one-time result to Lock City V2.
- * Version: 0.2.3
+ * Version: 0.2.4
  * Requires PHP: 7.4
  * Requires Plugins: woocommerce, woocommerce-paypal-payments
  */
@@ -105,6 +105,32 @@ function lc_v2_code(): string {
 	return rtrim( strtr( base64_encode( random_bytes( 32 ) ), '+/', '-_' ), '=' );
 }
 
+function lc_v2_is_paypal_gateway( string $payment_method ): bool {
+	return in_array( $payment_method, array( 'ppcp-gateway', 'ppcp-card-button-gateway' ), true );
+}
+
+/**
+ * PayPal Payments 4.1.x loses the separate Standard Card gateway after it
+ * replaces the WooCommerce session during the full-page return flow. Restore
+ * only that enabled gateway, and only for the plugin's own return endpoint.
+ */
+add_filter(
+	'woocommerce_available_payment_gateways',
+	static function ( $methods ) {
+		$endpoint = isset( $_GET['wc-ajax'] ) ? sanitize_key( wp_unslash( $_GET['wc-ajax'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+		if ( 'ppc-return-url' !== $endpoint || ! is_array( $methods ) || isset( $methods['ppcp-card-button-gateway'] ) ) {
+			return $methods;
+		}
+		$gateways = WC()->payment_gateways()->payment_gateways();
+		$card     = $gateways['ppcp-card-button-gateway'] ?? null;
+		if ( $card instanceof WC_Payment_Gateway && 'yes' === $card->enabled ) {
+			$methods['ppcp-card-button-gateway'] = $card;
+		}
+		return $methods;
+	},
+	999
+);
+
 function lc_v2_transient_key( string $code ): string {
 	return 'lc_v2_checkout_' . hash( 'sha256', $code );
 }
@@ -133,7 +159,7 @@ function lc_v2_verified_order_result( $record ): ?array {
 	}
 	$order = wc_get_order( absint( $record['order_id'] ) );
 	if ( ! $order instanceof WC_Order
-		|| 'ppcp-gateway' !== $order->get_payment_method()
+		|| ! lc_v2_is_paypal_gateway( $order->get_payment_method() )
 		|| ! hash_equals( $order->get_order_key(), (string) $record['order_key'] ) ) {
 		return null;
 	}
@@ -148,7 +174,7 @@ function lc_v2_verified_order_result( $record ): ?array {
 add_filter(
 	'ppcp_create_order_request_body_data',
 	static function ( array $data, string $payment_method ): array {
-		if ( 'ppcp-gateway' !== $payment_method || empty( $data['payment_source']['paypal'] ) ) {
+		if ( ! lc_v2_is_paypal_gateway( $payment_method ) || empty( $data['payment_source']['paypal'] ) ) {
 			return $data;
 		}
 		$cancel_url = home_url( '/?wc-api=lock_city_v2_cancel' );
@@ -179,7 +205,7 @@ add_filter(
 	'woocommerce_get_return_url',
 	static function ( string $return_url, $order ): string {
 		$endpoint = isset( $_GET['wc-ajax'] ) ? sanitize_key( wp_unslash( $_GET['wc-ajax'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended
-		if ( 'ppc-return-url' !== $endpoint || ! $order instanceof WC_Order || 'ppcp-gateway' !== $order->get_payment_method() ) {
+		if ( 'ppc-return-url' !== $endpoint || ! $order instanceof WC_Order || ! lc_v2_is_paypal_gateway( $order->get_payment_method() ) ) {
 			return $return_url;
 		}
 		if ( null === lc_v2_queue_order_result( $order ) ) {
@@ -206,7 +232,7 @@ add_action(
 		$order_key = isset( $_GET['key'] ) ? wc_clean( wp_unslash( $_GET['key'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended
 		$order = $order_id > 0 ? wc_get_order( $order_id ) : false;
 		if ( ! $order instanceof WC_Order
-			|| 'ppcp-gateway' !== $order->get_payment_method()
+			|| ! lc_v2_is_paypal_gateway( $order->get_payment_method() )
 			|| '' === $order_key
 			|| ! hash_equals( $order->get_order_key(), $order_key ) ) {
 			return;
