@@ -4,12 +4,14 @@ import { useState, type FormEvent } from "react";
 import { cartErrorMessage } from "@/lib/cart-core";
 
 export function PromoCodeForm({
+  inputId,
   couponCodes,
   disabled,
   couponsAllowed,
   onApply,
   onRemove,
 }: {
+  inputId: string;
   couponCodes: string[];
   disabled: boolean;
   couponsAllowed: boolean;
@@ -45,12 +47,12 @@ export function PromoCodeForm({
   };
 
   return (
-    <section className="border-t border-graphite pt-4" aria-labelledby="promo-code-label">
-      <p id="promo-code-label" className="text-[10px] uppercase tracking-[0.22em] text-steel">Promo code</p>
+    <section className="border-t border-graphite pt-4" aria-labelledby={`${inputId}-label`}>
+      <p id={`${inputId}-label`} className="text-[10px] uppercase tracking-[0.22em] text-steel">Promo code</p>
       {couponsAllowed ? (
         <form onSubmit={submit} className="mt-3 flex gap-2" data-testid="promo-code-form">
-          <label className="sr-only" htmlFor="promo-code-input">Promo code</label>
-          <input id="promo-code-input" name="promo-code" value={code} maxLength={100}
+          <label className="sr-only" htmlFor={inputId}>Promo code</label>
+          <input id={inputId} name="promo-code" value={code} maxLength={100}
             autoComplete="off" spellCheck={false} disabled={disabled}
             onChange={(event) => setCode(event.target.value)} placeholder="Enter code"
             className="min-w-0 flex-1 border border-graphite bg-bg px-3 py-3 text-xs uppercase tracking-[0.12em] text-bone outline-none placeholder:normal-case placeholder:tracking-normal placeholder:text-steel focus:border-bone disabled:cursor-not-allowed disabled:text-steel" />

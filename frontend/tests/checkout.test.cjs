@@ -216,6 +216,7 @@ test('checkout exposes server-authoritative promo code controls and discount tot
   assert.match(source, /checkout\.couponCodes/);
   assert.match(source, /checkout\.discount > 0/);
   assert.match(source, /couponsAllowed=\{!hasPreorder\}/);
+  assert.match(source, /inputId="checkout-promo-code-input"/);
   assert.match(promo, /data-testid="promo-code-form"/);
   assert.match(promo, /Promotional codes do not apply to pre-order items\./);
 });

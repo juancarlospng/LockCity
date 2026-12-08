@@ -105,7 +105,7 @@ export function CartDrawer() {
 
             {items.length > 0 && (
               <div className="border-t border-graphite px-6 py-6">
-                <PromoCodeForm couponCodes={couponCodes} disabled={isMutating}
+                <PromoCodeForm inputId="cart-promo-code-input" couponCodes={couponCodes} disabled={isMutating}
                   couponsAllowed={!hasPreorder} onApply={applyCoupon} onRemove={removeCoupon} />
                 <div className="space-y-3 border-b border-graphite pb-4 text-xs uppercase tracking-[0.2em]">
                   <div className="flex items-center justify-between">
