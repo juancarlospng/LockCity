@@ -314,7 +314,6 @@ export function CheckoutForm() {
       setCheckout(next);
       await refreshCart().catch(() => undefined);
     } catch (cause) {
-      setError(cartErrorMessage(cause));
       throw cause;
     } finally {
       mutationActive.current = false;
