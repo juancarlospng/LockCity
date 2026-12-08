@@ -13,9 +13,11 @@ committing their values:
 The plugin leaves PayPal's success callback on WooCommerce. Once the PayPal
 plugin has processed that callback, the bridge validates either the callback's
 return URL or WooCommerce's final `order-received` endpoint. It then creates a
-five-minute one-time result and posts it to `/order-confirmation`. V2 redeems the
-code server-to-server and signs a short-lived HttpOnly result cookie. Order IDs,
-keys, customer data, and credentials are not put in a return URL.
+five-minute opaque result and posts it to `/order-confirmation`. V2 redeems the
+code server-to-server and signs a short-lived HttpOnly result cookie. A verified
+non-sensitive redemption remains idempotent for those five minutes so a lost
+network response can be retried without replaying checkout. Order IDs, keys,
+customer data, and credentials are not put in a return URL.
 
 Cancellation goes through a fixed WooCommerce endpoint and returns to
 `/checkout?payment=cancelled`; it never creates a paid confirmation.

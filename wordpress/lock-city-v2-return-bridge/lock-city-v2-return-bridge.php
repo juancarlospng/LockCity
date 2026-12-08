@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Lock City V2 Return Bridge
  * Description: Validates WooCommerce PayPal returns before handing a one-time result to Lock City V2.
- * Version: 0.2.4
+ * Version: 0.2.5
  * Requires PHP: 7.4
  * Requires Plugins: woocommerce, woocommerce-paypal-payments
  */
@@ -133,6 +133,18 @@ add_filter(
 
 function lc_v2_transient_key( string $code ): string {
 	return 'lc_v2_checkout_' . hash( 'sha256', $code );
+}
+
+function lc_v2_redeemed_key( string $code ): string {
+	return 'lc_v2_checkout_redeemed_' . hash( 'sha256', $code );
+}
+
+function lc_v2_is_verified_result( $result ): bool {
+	return is_array( $result )
+		&& true === ( $result['verified'] ?? false )
+		&& isset( $result['status'], $result['order_number'] )
+		&& in_array( $result['status'], array( 'paid', 'pending', 'failed' ), true )
+		&& is_string( $result['order_number'] );
 }
 
 function lc_v2_queue_order_result( WC_Order $order ): ?string {
@@ -300,13 +312,23 @@ add_action(
 					if ( ! preg_match( '/^[A-Za-z0-9_-]{43}$/', $code ) ) {
 						return new WP_Error( 'lock_city_invalid_code', 'Invalid result.', array( 'status' => 400 ) );
 					}
+					$redeemed_key = lc_v2_redeemed_key( $code );
+					$redeemed     = get_transient( $redeemed_key );
+					if ( lc_v2_is_verified_result( $redeemed ) ) {
+						return rest_ensure_response( $redeemed );
+					}
+
 					$key    = lc_v2_transient_key( $code );
 					$record = get_transient( $key );
-					delete_transient( $key );
 					$result = lc_v2_verified_order_result( $record );
 					if ( null === $result ) {
+						delete_transient( $key );
 						return new WP_Error( 'lock_city_mismatch', 'Result mismatch.', array( 'status' => 409 ) );
 					}
+					// Keep only the verified, non-sensitive result so a lost network response
+					// can be retried without replaying checkout or exposing the order key.
+					set_transient( $redeemed_key, $result, 5 * MINUTE_IN_SECONDS );
+					delete_transient( $key );
 					return rest_ensure_response( $result );
 				},
 			)

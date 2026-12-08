@@ -69,7 +69,18 @@ test('WordPress bridge keeps keys server-side and validates payment before V2 su
   assert.match(source, /method="post"/);
   assert.doesNotMatch(source, /order_key=.*order-confirmation/);
   assert.doesNotMatch(source, /order_id=.*order-confirmation/);
-  assert.ok(source.indexOf('delete_transient( $key )') < source.lastIndexOf('lc_v2_verified_order_result( $record )'));
+  assert.match(source, /lc_v2_redeemed_key\( \$code \)/);
+  assert.match(source, /lc_v2_is_verified_result\( \$redeemed \)/);
+  assert.match(source, /set_transient\( \$redeemed_key, \$result, 5 \* MINUTE_IN_SECONDS \)/);
+  assert.ok(source.lastIndexOf('lc_v2_verified_order_result( $record )') < source.lastIndexOf('delete_transient( $key )'));
+});
+
+test('checkout result redemption retries only transient transport or server failures', () => {
+  const middleware = readFileSync(join(__dirname, '../middleware.ts'), 'utf8');
+  assert.match(middleware, /for \(let attempt = 0; attempt < 2; attempt \+= 1\)/);
+  assert.match(middleware, /response\.ok \|\| response\.status < 500/);
+  assert.match(middleware, /redeemBridgeResult\(endpoint, code, bridgeSecret\)/);
+  assert.doesNotMatch(middleware, /attempt < 3/);
 });
 
 test('WordPress bridge restores the enabled Standard Card gateway only during the PayPal return', () => {

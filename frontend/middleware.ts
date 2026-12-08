@@ -11,6 +11,29 @@ function confirmationRedirect(request: NextRequest) {
   return new URL("/order-confirmation", request.url);
 }
 
+async function redeemBridgeResult(endpoint: URL, code: string, secret: string) {
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const response = await fetch(endpoint, {
+        method: "POST",
+        cache: "no-store",
+        headers: {
+          Authorization: `Bearer ${secret}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ code }),
+        signal: AbortSignal.timeout(10000),
+      });
+      if (response.ok || response.status < 500) return response;
+      lastError = new Error("Checkout verification service failed.");
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error("Checkout verification failed.");
+}
+
 export async function middleware(request: NextRequest) {
   if (request.method !== "POST") return NextResponse.next();
 
@@ -30,16 +53,7 @@ export async function middleware(request: NextRequest) {
     if (!/^[A-Za-z0-9_-]{43}$/.test(code)) throw new Error("Invalid bridge code.");
 
     const endpoint = new URL("/wp-json/lock-city/v1/checkout-result", storeUrl);
-    const verification = await fetch(endpoint, {
-      method: "POST",
-      cache: "no-store",
-      headers: {
-        Authorization: `Bearer ${bridgeSecret}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ code }),
-      signal: AbortSignal.timeout(10000),
-    });
+    const verification = await redeemBridgeResult(endpoint, code, bridgeSecret);
     if (!verification.ok) throw new Error("Checkout verification failed.");
     const result = parseBridgeVerification(await verification.json());
     const signed = await signCheckoutResult(result, returnSecret);
