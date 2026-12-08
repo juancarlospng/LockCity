@@ -659,7 +659,7 @@ export function CheckoutForm() {
           ))}
         </ul>
         <div className="mt-5">
-          <PromoCodeForm couponCodes={checkout.couponCodes} disabled={busy}
+          <PromoCodeForm inputId="checkout-promo-code-input" couponCodes={checkout.couponCodes} disabled={busy}
             couponsAllowed={!hasPreorder}
             onApply={(code) => updateCoupon(() => client.applyCoupon(code))}
             onRemove={(code) => updateCoupon(() => client.removeCoupon(code))} />
