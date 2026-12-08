@@ -183,7 +183,7 @@ def sync_body(key="affiliate-sync-order-1001"):
                                           "idempotency_key": key})
 
 
-def test_valid_existing_zero_discount_coupon_creates_pending_affiliate():
+def test_valid_existing_coupon_creates_pending_affiliate():
     service, store, _, audit = setup_service()
     body = AffiliateCreate.model_validate({"display_name": "Creator", "coupon_code": "CREATOR",
                                            "commission_rate": "0.05", "reason": "Approved creator",
@@ -246,7 +246,7 @@ def test_referral_slug_change_is_audited():
     assert event["action"] == "affiliate.update" and event["state"] == "verified"
 
 
-def test_missing_or_discount_coupon_is_rejected():
+def test_missing_coupon_is_rejected_and_discounted_coupon_is_allowed():
     service, _, woo, _ = setup_service()
     body = AffiliateCreate.model_validate({"display_name": "Bad", "coupon_code": "MISSING",
                                            "reason": "Must already exist",
@@ -256,8 +256,19 @@ def test_missing_or_discount_coupon_is_rejected():
     woo.coupon["amount"] = "5.00"
     body.coupon_code = "CREATOR"
     body.idempotency_key = "affiliate-create-key-0003"
-    with pytest.raises(AuditEventError, match="AFFILIATE_COUPON_MUST_HAVE_ZERO_DISCOUNT"):
-        run(service.create(body, "admin"))
+    status, result = run(service.create(body, "admin"))
+    assert status == 201
+    assert result["affiliate"]["coupon_code"] == "CREATOR"
+
+
+def test_discounted_coupon_commission_uses_woo_post_discount_net():
+    service, store, woo, _ = setup_service()
+    woo.coupon["amount"] = "10.00"
+    woo.order["line_items"][0]["total"] = "90.00"
+    result = run(service.sync_order(store.affiliate_id, sync_body(), "admin"))[1]
+    commission = result["commissions"][0]
+    assert commission["eligible_net_amount"] == "90.00"
+    assert commission["commission_amount"] == "4.50"
 
 
 def test_order_without_affiliate_coupon_is_not_commissioned():

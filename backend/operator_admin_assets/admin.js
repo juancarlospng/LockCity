@@ -156,7 +156,7 @@
 
   async function renderNew() {
     app.innerHTML = `<div class="page-head"><div><div class="eyebrow">Affiliate administration</div><h1>New affiliate</h1></div></div>
-      <section class="panel"><p>Add a unique referral slug, an existing zero-discount Woo coupon fallback, or both. No coupon is created here.</p>
+      <section class="panel"><p>Add a unique referral slug, an existing published Woo coupon fallback, or both. No coupon is created here.</p>
       <form id="affiliate-form" class="grid two">
         <div class="field"><label>Display name</label><input name="display_name" maxlength="200" required></div>
         <div class="field"><label>Referral slug</label><input name="referral_slug" pattern="[a-z0-9]+(?:-[a-z0-9]+)*" maxlength="80"></div>

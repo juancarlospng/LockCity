@@ -560,8 +560,6 @@ class AffiliateService:
         if (not isinstance(coupon, dict) or coupon.get("code", "").casefold() != code.casefold()
                 or coupon.get("status") != "publish"):
             raise AuditEventError(404, "COUPON_NOT_FOUND")
-        if money(coupon.get("amount", "0")) != 0:
-            raise AuditEventError(409, "AFFILIATE_COUPON_MUST_HAVE_ZERO_DISCOUNT")
         return {"id": coupon.get("id"), "code": coupon["code"]}
 
     @staticmethod

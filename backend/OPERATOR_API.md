@@ -247,7 +247,8 @@ Migration `005_affiliates_v02.sql` adds private `affiliates`,
 policies; only the server-side database role receives table access.
 
 WooCommerce remains the commercial source of truth. Creating or changing an
-affiliate requires an existing, published Woo coupon with a zero buyer discount.
+affiliate requires an existing, published Woo coupon. The coupon may carry a buyer
+discount; commissions continue to use Woo's eligible net line amount after discounts.
 Commission synchronization reads the Woo order and its refunds, attributes only
 an exact coupon-code match, and uses each line's post-discount `total`. Shipping
 and line tax are never included. The rate is copied to
@@ -356,7 +357,7 @@ days. Checkout forwards only the signed token through the Woo Store API extensio
 `lock-city-referral`; the WordPress bridge verifies the HMAC before persisting
 `_lock_city_affiliate_id`, `_lock_city_affiliate_source=referral_link`, and
 `_lock_city_affiliate_attributed_at`. `commission.sync` prefers those verified
-fields, then falls back to the existing zero-discount coupon attribution.
+fields, then falls back to the existing published Woo coupon attribution.
 
 `LOCK_CITY_AFFILIATE_REFERRAL_SECRET` is required in the storefront and WordPress
 staging environments. It must be the same 32+ character random secret in both,
