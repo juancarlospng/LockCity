@@ -24,6 +24,7 @@ const { CartApiError, CartRequestEpoch, WooCartClient, buildAddItemPayload, cart
 
 const rawCart = (items = []) => ({
   items, items_count: items.reduce((sum, entry) => sum + entry.quantity, 0),
+  coupons: [{ code: 'WILLIAMISLOCKEDIN' }],
   needs_shipping: items.length > 0, has_calculated_shipping: items.length > 0,
   totals: {
     total_items: '11000', total_items_tax: '200', total_discount: '1000',
@@ -44,6 +45,7 @@ const item = (extra = {}) => ({
 test('maps WooCommerce keys, variation IDs, attributes, images and totals without local price math', () => {
   const cart = mapCart(rawCart([item()]));
   assert.equal(cart.count, 2);
+  assert.deepEqual(cart.couponCodes, ['WILLIAMISLOCKEDIN']);
   assert.equal(cart.subtotal, 120);
   assert.equal(cart.discount, 10);
   assert.equal(cart.shipping, 8);
@@ -92,20 +94,24 @@ test('simple products send product ID; variable products send exact variation ID
   );
 });
 
-test('client uses the cart operations and keeps server responses authoritative', async () => {
+test('client uses cart and promo code operations while keeping server responses authoritative', async () => {
   const calls = [];
   const client = new WooCartClient(async (url, init) => {
-    calls.push({ url, method: init.method, credentials: init.credentials });
+    calls.push({ url, method: init.method, credentials: init.credentials, body: init.body });
     return new Response(JSON.stringify(rawCart(init.method === 'GET' ? [] : [item()])), { status: 200 });
   });
   await client.getCart();
   assert.equal((await client.addItem({ id: 3651, quantity: 1 })).items[0].variationId, 3651);
   await client.updateItem('cart-key', 2);
   await client.removeItem('cart-key');
+  await client.applyCoupon('#WILLIAMISLOCKEDIN');
+  await client.removeCoupon('WILLIAMISLOCKEDIN');
   assert.deepEqual(calls.map(({ url, method }) => [method, url]), [
     ['GET', '/store/cart'], ['POST', '/store/cart/add-item'],
     ['POST', '/store/cart/update-item'], ['POST', '/store/cart/remove-item'],
+    ['POST', '/store/cart/apply-coupon'], ['POST', '/store/cart/remove-coupon'],
   ]);
+  assert.deepEqual(JSON.parse(calls[4].body), { code: 'WILLIAMISLOCKEDIN' });
   assert.ok(calls.every((call) => call.credentials === 'include'));
 });
 

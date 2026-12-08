@@ -1,4 +1,4 @@
-import { CartApiError, mapCart, type CartSnapshot } from "./cart-core";
+import { CartApiError, mapCart, normalizeCouponCode, type CartSnapshot } from "./cart-core";
 import { fallbackCountries } from "./countries";
 import type { Attribution } from "./attribution";
 import {
@@ -574,6 +574,18 @@ export class WooCheckoutClient {
     return mapCheckoutCart(await this.request("POST", "/store/cart/select-shipping-rate", {
       package_id: packageId,
       rate_id: rateId,
+    }));
+  }
+
+  async applyCoupon(code: string): Promise<CheckoutSnapshot> {
+    return mapCheckoutCart(await this.request("POST", "/store/cart/apply-coupon", {
+      code: normalizeCouponCode(code),
+    }));
+  }
+
+  async removeCoupon(code: string): Promise<CheckoutSnapshot> {
+    return mapCheckoutCart(await this.request("POST", "/store/cart/remove-coupon", {
+      code: normalizeCouponCode(code),
     }));
   }
 

@@ -3,6 +3,7 @@ import { stagingCanonicalProductIdForWooItem } from "./staging-aw26";
 
 export interface CartSnapshot {
   items: CartItem[];
+  couponCodes: string[];
   count: number;
   subtotal: number;
   discount: number;
@@ -32,7 +33,7 @@ export class CartApiError extends Error {
 }
 
 export const emptyCart = (): CartSnapshot => ({
-  items: [], count: 0, subtotal: 0, discount: 0, shipping: 0,
+  items: [], couponCodes: [], count: 0, subtotal: 0, discount: 0, shipping: 0,
   itemTax: 0, shippingTax: 0, totalTax: 0,
   needsShipping: false, hasCalculatedShipping: false,
   total: 0, currency: "USD",
@@ -86,6 +87,11 @@ export function mapCart(raw: unknown): CartSnapshot {
   const currency = typeof totals.currency_code === "string" ? totals.currency_code : "USD";
   const minorUnit = totals.currency_minor_unit;
   const rawItems = Array.isArray(cart.items) ? cart.items : [];
+  const couponCodes = Array.isArray(cart.coupons) ? [...new Set(cart.coupons.flatMap((entry) => {
+    if (!entry || typeof entry !== "object") return [];
+    const code = (entry as Record<string, unknown>).code;
+    return typeof code === "string" && code.trim() ? [code.trim()] : [];
+  }))] : [];
   const items = rawItems.map((entry): CartItem => {
     if (!entry || typeof entry !== "object") throw new CartApiError("WooCommerce returned an invalid cart item.");
     const item = entry as Record<string, unknown>;
@@ -136,6 +142,7 @@ export function mapCart(raw: unknown): CartSnapshot {
   });
   return {
     items,
+    couponCodes,
     count: Number(cart.items_count ?? items.reduce((sum, item) => sum + item.qty, 0)),
     // Woo exposes the pre-discount line subtotal on each item and all other
     // monetary components at cart level. Keep those server-authoritative
@@ -202,6 +209,8 @@ export function cartErrorMessage(error: unknown): string {
   if (/variation/.test(code) || /variation|combination|option/.test(detail)) return "This option is currently unavailable.";
   if (/pre-order and in-stock/.test(detail)) return "Pre-order and in-stock items must be placed in separate orders.";
   if (/promotional codes/.test(detail)) return "Promotional codes do not apply to pre-order items.";
+  if (/already applied/.test(detail)) return "This promo code is already applied.";
+  if (/coupon/.test(code) || /coupon|promo code/.test(detail)) return "This promo code is invalid or unavailable.";
   if (/pre-order is not open/.test(detail)) return "AW26 pre-order is not open yet.";
   if (/recaptcha|captcha|security verification/.test(`${code} ${detail}`)) {
     return "Please complete the security verification and try again.";
@@ -212,6 +221,14 @@ export function cartErrorMessage(error: unknown): string {
   if (/network|reach|connect|fetch/.test(`${code} ${detail}`)) return "We’re having trouble connecting. Please try again.";
   if (/empty/.test(detail)) return "Your bag is empty.";
   return "We couldn’t update your bag. Please try again.";
+}
+
+export function normalizeCouponCode(value: string): string {
+  const code = value.normalize("NFKC").trim().replace(/^#+/, "").trim();
+  if (!code || code.length > 100 || /[\u0000-\u001f\u007f]/.test(code)) {
+    throw new CartApiError("Enter a valid promo code.", 400, "invalid_coupon");
+  }
+  return code;
 }
 
 export class WooCartClient {
@@ -240,5 +257,11 @@ export class WooCartClient {
   async addItem(payload: AddCartItemPayload): Promise<CartSnapshot> { return mapCart(await this.request("POST", "cart/add-item", payload)); }
   async updateItem(key: string, quantity: number): Promise<CartSnapshot> { return mapCart(await this.request("POST", "cart/update-item", { key, quantity })); }
   async removeItem(key: string): Promise<CartSnapshot> { return mapCart(await this.request("POST", "cart/remove-item", { key })); }
+  async applyCoupon(code: string): Promise<CartSnapshot> {
+    return mapCart(await this.request("POST", "cart/apply-coupon", { code: normalizeCouponCode(code) }));
+  }
+  async removeCoupon(code: string): Promise<CartSnapshot> {
+    return mapCart(await this.request("POST", "cart/remove-coupon", { code: normalizeCouponCode(code) }));
+  }
   async clearCart(): Promise<CartSnapshot> { await this.request("DELETE", "cart/items"); return this.getCart(); }
 }
