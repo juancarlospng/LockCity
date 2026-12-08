@@ -7,13 +7,16 @@ import { useCart } from "@/lib/cart";
 import { cartErrorMessage } from "@/lib/cart-core";
 import { formatPrice } from "@/lib/utils";
 import { Media } from "./Media";
+import { PromoCodeForm } from "./PromoCodeForm";
+import { isPreorderCartItem } from "@/lib/preorder";
 
 export function CartDrawer() {
   const {
-    items, isOpen, closeCart, setQty, removeItem, clearCart,
+    items, couponCodes, isOpen, closeCart, setQty, removeItem, clearCart, applyCoupon, removeCoupon,
     subtotal, discount, shipping, totalTax, needsShipping, hasCalculatedShipping,
     total, currency, isLoading, isMutating, error,
   } = useCart();
+  const hasPreorder = items.some((item) => isPreorderCartItem(item));
 
   const update = async (operation: () => Promise<void>) => {
     try { await operation(); } catch (cause) { toast.error(cartErrorMessage(cause)); }
@@ -102,6 +105,8 @@ export function CartDrawer() {
 
             {items.length > 0 && (
               <div className="border-t border-graphite px-6 py-6">
+                <PromoCodeForm couponCodes={couponCodes} disabled={isMutating}
+                  couponsAllowed={!hasPreorder} onApply={applyCoupon} onRemove={removeCoupon} />
                 <div className="space-y-3 border-b border-graphite pb-4 text-xs uppercase tracking-[0.2em]">
                   <div className="flex items-center justify-between">
                     <span className="text-steel">Subtotal</span>

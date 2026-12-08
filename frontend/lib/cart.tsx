@@ -17,6 +17,8 @@ interface CartContextValue extends CartSnapshot {
   addItem: (product: Product, variant: ProductVariant) => Promise<void>;
   removeItem: (key: string) => Promise<void>;
   setQty: (key: string, qty: number) => Promise<void>;
+  applyCoupon: (code: string) => Promise<void>;
+  removeCoupon: (code: string) => Promise<void>;
   clearCart: () => Promise<void>;
 }
 
@@ -103,6 +105,14 @@ export function CartProvider({ children }: { children: ReactNode }) {
     await mutate(() => client.updateItem(key, qty));
   }, [client, mutate, removeItem]);
 
+  const applyCoupon = useCallback(async (code: string) => {
+    await mutate(() => client.applyCoupon(code));
+  }, [client, mutate]);
+
+  const removeCoupon = useCallback(async (code: string) => {
+    await mutate(() => client.removeCoupon(code));
+  }, [client, mutate]);
+
   const clearCart = useCallback(async () => { await mutate(() => client.clearCart()); }, [client, mutate]);
 
   const openCart = useCallback(() => {
@@ -116,8 +126,9 @@ export function CartProvider({ children }: { children: ReactNode }) {
 
   const value = useMemo(() => ({
     ...cart, isOpen, isLoading, isMutating, error, openCart,
-    closeCart: () => setIsOpen(false), refreshCart, addItem, removeItem, setQty, clearCart,
-  }), [cart, isOpen, isLoading, isMutating, error, openCart, refreshCart, addItem, removeItem, setQty, clearCart]);
+    closeCart: () => setIsOpen(false), refreshCart, addItem, removeItem, setQty,
+    applyCoupon, removeCoupon, clearCart,
+  }), [cart, isOpen, isLoading, isMutating, error, openCart, refreshCart, addItem, removeItem, setQty, applyCoupon, removeCoupon, clearCart]);
 
   return <CartContext.Provider value={value}>{children}</CartContext.Provider>;
 }

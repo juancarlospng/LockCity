@@ -208,6 +208,18 @@ test('checkout renders rates only when the form and Woo package destination are 
   assert.match(source, /!shippingRatesVisible/);
 });
 
+test('checkout exposes server-authoritative promo code controls and discount totals', () => {
+  const source = readFileSync(join(__dirname, '../components/CheckoutForm.tsx'), 'utf8');
+  const promo = readFileSync(join(__dirname, '../components/PromoCodeForm.tsx'), 'utf8');
+  assert.match(source, /client\.applyCoupon\(code\)/);
+  assert.match(source, /client\.removeCoupon\(code\)/);
+  assert.match(source, /checkout\.couponCodes/);
+  assert.match(source, /checkout\.discount > 0/);
+  assert.match(source, /couponsAllowed=\{!hasPreorder\}/);
+  assert.match(promo, /data-testid="promo-code-form"/);
+  assert.match(promo, /Promotional codes do not apply to pre-order items\./);
+});
+
 test('accepts only the two logical PayPal methods and maps them to exact server gateways', () => {
   const { buildPayPalCheckoutPayload, parsePayPalPaymentMethod, paypalGatewayForPaymentMethod } = checkoutModule();
   const checkout = rawCheckout();
@@ -323,6 +335,21 @@ test('updates customer, selects a real rate and keeps prepare separate from exec
   ]);
   assert.deepEqual(calls[1][2], { package_id: 0, rate_id: 'printful_shipping_standard' });
   assert.deepEqual(calls[2][2], { paymentMethod: 'PAYPAL_WALLET' });
+});
+
+test('checkout applies and removes normalized promo codes through Woo Store API', async () => {
+  const { WooCheckoutClient } = checkoutModule();
+  const calls = [];
+  const client = new WooCheckoutClient(async (url, init) => {
+    calls.push([init.method, url, init.body ? JSON.parse(init.body) : undefined]);
+    return new Response(JSON.stringify(rawCheckout()), { status: 200 });
+  });
+  await client.applyCoupon('#WILLIAMISLOCKEDIN');
+  await client.removeCoupon('WILLIAMISLOCKEDIN');
+  assert.deepEqual(calls, [
+    ['POST', '/store/cart/apply-coupon', { code: 'WILLIAMISLOCKEDIN' }],
+    ['POST', '/store/cart/remove-coupon', { code: 'WILLIAMISLOCKEDIN' }],
+  ]);
 });
 
 test('falls back to ISO presentation data when this WooCommerce has no countries endpoint', async () => {

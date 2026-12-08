@@ -26,6 +26,7 @@ import { formatPrice } from "@/lib/utils";
 import { isPreorderCartItem } from "@/lib/preorder";
 import { getAttribution } from "@/lib/attribution";
 import { normalizeRegionCode } from "@/lib/countries";
+import { PromoCodeForm } from "@/components/PromoCodeForm";
 
 const blankAddress = (country = "US"): CheckoutAddress => ({
   first_name: "", last_name: "", company: "", address_1: "", address_2: "",
@@ -300,6 +301,27 @@ export function CheckoutForm() {
     }
   };
 
+  const updateCoupon = async (operation: () => Promise<CheckoutSnapshot>) => {
+    if (mutationActive.current) throw new Error("A checkout update is already in progress.");
+    mutationActive.current = true;
+    setBusy(true);
+    setError(undefined);
+    resetRecaptcha();
+    preparationKeyRef.current = undefined;
+    setPrepared(undefined);
+    try {
+      const next = await operation();
+      setCheckout(next);
+      await refreshCart().catch(() => undefined);
+    } catch (cause) {
+      setError(cartErrorMessage(cause));
+      throw cause;
+    } finally {
+      mutationActive.current = false;
+      setBusy(false);
+    }
+  };
+
   const changeBilling = (name: AddressKey, value: string) => {
     resetRecaptcha();
     preparationKeyRef.current = undefined;
@@ -546,8 +568,17 @@ export function CheckoutForm() {
             </li>
           ))}
         </ul>
+        <div className="mt-5">
+          <PromoCodeForm couponCodes={checkout.couponCodes} disabled={busy}
+            couponsAllowed={!hasPreorder}
+            onApply={(code) => updateCoupon(() => client.applyCoupon(code))}
+            onRemove={(code) => updateCoupon(() => client.removeCoupon(code))} />
+        </div>
         <dl className="mt-5 space-y-3 border-t border-graphite pt-5 text-xs uppercase tracking-[0.14em]">
           <div className="flex justify-between"><dt className="text-steel">Subtotal</dt><dd>{formatPrice(checkout.subtotal, checkout.currency)}</dd></div>
+          {checkout.discount > 0 ? (
+            <div className="flex justify-between" data-testid="checkout-discount"><dt className="text-steel">Discounts</dt><dd>−{formatPrice(checkout.discount, checkout.currency)}</dd></div>
+          ) : null}
           <div className="flex justify-between"><dt className="text-steel">Shipping</dt><dd>{shippingRatesVisible ? formatPrice(checkout.shipping, checkout.currency) : "—"}</dd></div>
           <div className="flex justify-between"><dt className="text-steel">Taxes</dt><dd>{shippingRatesVisible ? formatPrice(checkout.totalTax, checkout.currency) : "—"}</dd></div>
           <div className="flex justify-between border-t border-graphite pt-4 text-sm"><dt>Total</dt><dd data-testid="checkout-total">{shippingRatesVisible ? formatPrice(checkout.total, checkout.currency) : "—"}</dd></div>
