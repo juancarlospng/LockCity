@@ -37,7 +37,11 @@ outside Git before consolidation.
 - TypeScript typecheck: pass.
 - Next.js production build: pass.
 - `git diff --check`: pass.
-- PHP runtime lint: pending staging validation because no local PHP runtime is installed.
+- WordPress/PHP staging installation and activation: pass; WordPress replaced
+  0.2.9 with 0.3.4 without an activation or fatal error.
+- Protected checkout-result endpoint after installation: pass; an
+  unauthenticated POST was rejected with HTTP 401 `lock_city_unauthorized`.
+- Staging checkout availability after installation: pass; HTTP 200.
 
 ## Source-of-truth audit
 
