@@ -36,13 +36,10 @@ function storeBaseUrl(): URL {
 }
 
 function exactStagingCheckoutTarget(): boolean {
-  if (process.env.V2_ENVIRONMENT !== "staging") return false;
+  if (process.env.VERCEL_ENV !== "preview" || process.env.V2_ENVIRONMENT !== "staging") return false;
   try {
-    const site = new URL(process.env.SITE_URL ?? "");
     const store = storeBaseUrl();
-    return site.origin === "https://lock-city-staging.vercel.app"
-      && site.pathname === "/"
-      && store.origin === "https://pruebasv2.lockcityclothes.com";
+    return store.origin === "https://pruebasv2.lockcityclothes.com";
   } catch {
     return false;
   }

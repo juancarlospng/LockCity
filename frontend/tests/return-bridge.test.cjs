@@ -137,6 +137,10 @@ test('declined Standard Card returns through a verified bridge and restores only
   assert.match(checkout, /card-declined-recovery/);
   assert.match(checkout, /Your bag was restored/);
   assert.match(checkout, /searchParams\.get\("fresh"\) === "1"[\s\S]{0,160}client\.startFreshSession\(\)/);
+  const wooServer = readFileSync(join(__dirname, '../lib/woocommerce-server.ts'), 'utf8');
+  assert.match(wooServer, /process\.env\.VERCEL_ENV !== "preview"/);
+  assert.match(wooServer, /process\.env\.V2_ENVIRONMENT !== "staging"/);
+  assert.match(wooServer, /store\.origin === "https:\/\/pruebasv2\.lockcityclothes\.com"/);
 });
 
 test('paid cart cleanup requires the signed server result and is idempotent', () => {
