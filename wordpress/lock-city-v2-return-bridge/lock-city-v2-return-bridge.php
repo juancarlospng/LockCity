@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Lock City V2 Return Bridge
  * Description: Validates WooCommerce PayPal returns before handing a one-time result to Lock City V2.
- * Version: 0.2.8
+ * Version: 0.2.9
  * Requires PHP: 7.4
  * Requires Plugins: woocommerce, woocommerce-paypal-payments
  */
@@ -172,7 +172,6 @@ function lc_v2_failed_order_from_return_token(): ?WC_Order {
 		array(
 			'limit'      => 2,
 			'return'     => 'objects',
-			'status'     => array( 'failed' ),
 			'meta_query' => array( // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query
 				array(
 					'key'     => '_ppcp_paypal_order_id',
@@ -186,7 +185,7 @@ function lc_v2_failed_order_from_return_token(): ?WC_Order {
 		return null;
 	}
 	$order = $orders[0];
-	return 'ppcp-card-button-gateway' === $order->get_payment_method() ? $order : null;
+	return $order->has_status( 'failed' ) && 'ppcp-card-button-gateway' === $order->get_payment_method() ? $order : null;
 }
 
 function lc_v2_failed_retry_items( WC_Order $order ): array {
@@ -290,6 +289,37 @@ add_filter(
 		return $args;
 	},
 	20
+);
+
+/**
+ * PayPal Payments empties its session before redirecting a declined card back
+ * to the Woo checkout. Woo then canonicalizes that empty checkout to /cart/
+ * before template_redirect can perform the V2 handoff. Replace only the
+ * plugin-marked, bridge-verified failure redirect in the same request.
+ */
+add_filter(
+	'wp_redirect',
+	static function ( string $location, int $status ): string {
+		$endpoint = isset( $_GET['wc-ajax'] ) ? sanitize_key( wp_unslash( $_GET['wc-ajax'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+		if ( 'ppc-return-url' !== $endpoint ) {
+			return $location;
+		}
+		$query = wp_parse_url( $location, PHP_URL_QUERY );
+		$args  = array();
+		if ( is_string( $query ) ) {
+			wp_parse_str( $query, $args );
+		}
+		if ( 'failed' !== ( $args['lc_v2_payment'] ?? '' ) ) {
+			return $location;
+		}
+		$code   = lc_v2_current_bridge_code();
+		$result = $code ? lc_v2_verified_order_result( get_transient( lc_v2_transient_key( $code ) ) ) : null;
+		return is_array( $result ) && 'failed' === $result['status']
+			? home_url( '/?wc-api=lock_city_v2_complete' )
+			: $location;
+	},
+	20,
+	2
 );
 
 /** Keep the PayPal success callback on WooCommerce; only cancellation changes. */
