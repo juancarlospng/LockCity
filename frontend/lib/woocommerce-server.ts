@@ -36,7 +36,7 @@ function storeBaseUrl(): URL {
 }
 
 function exactStagingCheckoutTarget(): boolean {
-  if (process.env.VERCEL_ENV !== "preview" || process.env.V2_ENVIRONMENT !== "staging") return false;
+  if (process.env.VERCEL_ENV !== "preview") return false;
   try {
     const store = storeBaseUrl();
     return store.origin === "https://pruebasv2.lockcityclothes.com";
