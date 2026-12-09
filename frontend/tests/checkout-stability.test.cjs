@@ -90,5 +90,7 @@ test('cart provider and checkout share one browser mutation queue', () => {
   assert.match(cart, /checkoutOperationQueue\.run\(operation\)/);
   assert.match(checkoutForm, /checkoutOperationQueue\.run\(operation\)/);
   assert.match(cart, /lock-city-cart-changed/);
+  assert.match(cart, /addEventListener\("lock-city-cart-changed", refreshAfterExternalMutation\)/);
+  assert.match(cart, /removeEventListener\("lock-city-cart-changed", refreshAfterExternalMutation\)/);
   assert.match(checkoutForm, /lock-city-cart-changed/);
 });

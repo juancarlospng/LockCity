@@ -52,6 +52,14 @@ export function CartProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => { refreshCart().catch(() => undefined); }, [refreshCart]);
 
+  useEffect(() => {
+    const refreshAfterExternalMutation = () => {
+      void refreshCart().catch(() => undefined);
+    };
+    window.addEventListener("lock-city-cart-changed", refreshAfterExternalMutation);
+    return () => window.removeEventListener("lock-city-cart-changed", refreshAfterExternalMutation);
+  }, [refreshCart]);
+
   const mutate = useCallback(async (operation: () => Promise<CartSnapshot>) => {
     if (mutationActive.current) throw new Error("A cart update is already in progress.");
     mutationActive.current = true;
