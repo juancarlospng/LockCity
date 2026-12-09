@@ -124,6 +124,11 @@ test('declined Standard Card returns through a verified bridge and restores only
   assert.match(plugin, /woocommerce_order_status_failed/);
   assert.match(plugin, /ppcp_return_url_error_args/);
   assert.match(plugin, /function lc_v2_current_bridge_code\(\): string/);
+  assert.match(plugin, /function lc_v2_failed_order_from_return_token\(\): \?WC_Order/);
+  assert.match(plugin, /'_ppcp_paypal_order_id'/);
+  assert.match(plugin, /'status'\s*=> array\( 'failed' \)/);
+  assert.match(plugin, /'ppcp-card-button-gateway' === \$order->get_payment_method\(\)/);
+  assert.match(plugin, /\$order = lc_v2_failed_order_from_return_token\(\)/);
   assert.match(plugin, /\$GLOBALS\['lc_v2_bridge_code'\] = \$code/);
   assert.match(plugin, /\$request_code[\s\S]{0,240}\$_COOKIE\['lc_v2_bridge'\]/);
   assert.match(plugin, /'lc_v2_payment'\] = 'failed'/);

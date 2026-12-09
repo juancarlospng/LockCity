@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Lock City V2 Return Bridge
  * Description: Validates WooCommerce PayPal returns before handing a one-time result to Lock City V2.
- * Version: 0.2.7
+ * Version: 0.2.8
  * Requires PHP: 7.4
  * Requires Plugins: woocommerce, woocommerce-paypal-payments
  */
@@ -156,6 +156,39 @@ function lc_v2_current_bridge_code(): string {
 	return preg_match( '/^[A-Za-z0-9_-]{43}$/', $code ) ? $code : '';
 }
 
+/**
+ * Resolve the failed WooCommerce order attached to the PayPal order returning
+ * through ppc-return-url. PayPal Payments applies its error-URL filter only
+ * after process_payment() has failed, so the request token is the authoritative
+ * link when no bridge code was queued earlier in the request.
+ */
+function lc_v2_failed_order_from_return_token(): ?WC_Order {
+	$endpoint = isset( $_GET['wc-ajax'] ) ? sanitize_key( wp_unslash( $_GET['wc-ajax'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+	$token    = isset( $_GET['token'] ) ? sanitize_text_field( wp_unslash( $_GET['token'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+	if ( 'ppc-return-url' !== $endpoint || 1 !== preg_match( '/^[A-Z0-9]{17}$/', $token ) ) {
+		return null;
+	}
+	$orders = wc_get_orders(
+		array(
+			'limit'      => 2,
+			'return'     => 'objects',
+			'status'     => array( 'failed' ),
+			'meta_query' => array( // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query
+				array(
+					'key'     => '_ppcp_paypal_order_id',
+					'value'   => $token,
+					'compare' => '=',
+				),
+			),
+		)
+	);
+	if ( 1 !== count( $orders ) || ! $orders[0] instanceof WC_Order ) {
+		return null;
+	}
+	$order = $orders[0];
+	return 'ppcp-card-button-gateway' === $order->get_payment_method() ? $order : null;
+}
+
 function lc_v2_failed_retry_items( WC_Order $order ): array {
 	$items = array();
 	foreach ( $order->get_items( 'line_item' ) as $item ) {
@@ -246,6 +279,11 @@ add_filter(
 	static function ( array $args ): array {
 		$code   = lc_v2_current_bridge_code();
 		$result = $code ? lc_v2_verified_order_result( get_transient( lc_v2_transient_key( $code ) ) ) : null;
+		if ( ! is_array( $result ) || 'failed' !== $result['status'] ) {
+			$order = lc_v2_failed_order_from_return_token();
+			$code  = $order instanceof WC_Order ? lc_v2_queue_order_result( $order ) : null;
+			$result = $code ? lc_v2_verified_order_result( get_transient( lc_v2_transient_key( $code ) ) ) : null;
+		}
 		if ( is_array( $result ) && 'failed' === $result['status'] ) {
 			$args['lc_v2_payment'] = 'failed';
 		}
