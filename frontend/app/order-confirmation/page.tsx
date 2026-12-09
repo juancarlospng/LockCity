@@ -2,6 +2,7 @@ import Link from "next/link";
 import { cookies } from "next/headers";
 import { CHECKOUT_RESULT_COOKIE, verifyCheckoutResult } from "@/lib/return-bridge-core";
 import { OrderConfirmationCartSync } from "./OrderConfirmationCartSync";
+import { FailedPaymentRecovery } from "./FailedPaymentRecovery";
 import { pageMetadata } from "@/lib/seo";
 
 export const dynamic = "force-dynamic";
@@ -18,13 +19,14 @@ export default async function OrderConfirmationPage() {
   const result = signed && secret ? await verifyCheckoutResult(signed, secret) : null;
   const paid = result?.verified === true && result.status === "paid";
   const pending = result?.verified === true && result.status === "pending";
+  const failed = result?.verified === true && result.status === "failed";
 
   return (
     <div data-testid="order-confirmation-page" className="min-h-[75vh] px-4 pb-24 pt-36 sm:px-8 lg:px-12 lg:pt-44">
       {paid ? <OrderConfirmationCartSync /> : null}
       <p className="text-[10px] uppercase tracking-[0.3em] text-steel">Order status</p>
       <h1 className="mt-4 max-w-5xl font-display text-5xl uppercase leading-[0.9] text-bone sm:text-7xl lg:text-8xl">
-        {paid ? "Order confirmed" : pending ? "Payment processing" : "Verification required"}
+        {paid ? "Order confirmed" : pending ? "Payment processing" : failed ? "Payment declined" : "Verification required"}
       </h1>
       <div className="mt-10 max-w-2xl border border-graphite bg-onyx p-6 sm:p-8">
         {paid ? (
@@ -41,15 +43,27 @@ export default async function OrderConfirmationPage() {
             </p>
             <p className="mt-4 text-xs uppercase tracking-[0.2em] text-steel">Order {result.orderNumber}</p>
           </>
+        ) : failed ? (
+          <>
+            <p data-testid="verified-failed-status" className="text-sm leading-7 text-bone">
+              Your payment was declined and your card was not charged. You can restore your bag and try another card.
+            </p>
+            <p className="mt-4 text-xs uppercase tracking-[0.2em] text-steel">Order {result.orderNumber}</p>
+            {result.retryItems?.length ? <FailedPaymentRecovery /> : (
+              <Link href="/shop" className="mt-8 inline-block border border-bone px-6 py-3 text-[10px] uppercase tracking-[0.24em] text-bone">
+                Return to shop
+              </Link>
+            )}
+          </>
         ) : (
           <p data-testid="unverified-order-status" className="text-sm leading-7 text-bone">
             We could not confirm an order from this page. Return to checkout to review your bag.
           </p>
         )}
-        <Link href={paid ? "/shop" : "/checkout"}
+        {!failed ? <Link href={paid ? "/shop" : "/checkout"}
           className="mt-8 inline-block border border-bone px-6 py-3 text-[10px] uppercase tracking-[0.24em] text-bone transition-colors hover:bg-bone hover:text-bg">
           {paid ? "Continue shopping" : "Return to checkout"}
-        </Link>
+        </Link> : null}
       </div>
     </div>
   );

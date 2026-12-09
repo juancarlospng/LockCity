@@ -528,6 +528,11 @@ export function CheckoutForm() {
             PayPal was cancelled. The order is not marked as paid. You can review the checkout and try again later.
           </div>
         ) : null}
+        {searchParams.get("payment") === "failed" ? (
+          <div role="status" data-testid="card-declined-recovery" className="border border-bone px-5 py-4 text-sm text-bone">
+            Your bag was restored. Review the current total and try another card.
+          </div>
+        ) : null}
         <section className="border border-graphite bg-onyx p-5 sm:p-8">
           <p className="mb-6 text-[10px] uppercase tracking-[0.28em] text-steel">Billing details</p>
           <AddressFields value={billing} onChange={changeBilling} countries={countries} billing />

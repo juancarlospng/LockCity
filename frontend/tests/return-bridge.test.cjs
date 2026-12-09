@@ -33,8 +33,26 @@ test('a browser value cannot declare payment success without verified server dat
   assert.throws(() => parseBridgeVerification({ verified: true, status: 'paid', order_number: '../secret' }), /Invalid/);
 });
 
+test('a verified failed result carries only bounded retry cart data', async () => {
+  const { parseBridgeVerification, signCheckoutResult, verifyCheckoutResult } = bridgeModule();
+  const now = Date.now();
+  const secret = 'test-only-secret-with-at-least-32-characters';
+  const result = parseBridgeVerification({
+    verified: true, status: 'failed', order_number: '4133',
+    retry_items: [{ id: 3699, quantity: 1 }], retry_coupons: ['affiliate-test'],
+  }, now);
+  const signed = await signCheckoutResult(result, secret);
+  assert.deepEqual(await verifyCheckoutResult(signed, secret, now + 1000), result);
+  assert.throws(() => parseBridgeVerification({
+    verified: true, status: 'failed', order_number: '4133', retry_items: [{ id: -1, quantity: 1 }],
+  }), /Invalid/);
+  assert.throws(() => parseBridgeVerification({
+    verified: true, status: 'paid', order_number: '4133', retry_items: [{ id: 3699, quantity: 1 }],
+  }), /Invalid/);
+});
+
 test('paid cart finalization is repeatable and accepts only an empty WooCommerce cart', async () => {
-  const { checkoutFinalizationReceipt, wooCartIsEmpty } = bridgeModule();
+  const { checkoutFinalizationReceipt, wooCartIsEmpty, wooCartMatchesRetry } = bridgeModule();
   const signed = 'opaque.signed-result';
   const first = await checkoutFinalizationReceipt(signed);
   assert.equal(first, await checkoutFinalizationReceipt(signed));
@@ -42,6 +60,9 @@ test('paid cart finalization is repeatable and accepts only an empty WooCommerce
   assert.equal(wooCartIsEmpty({ items: [], items_count: 0 }), true);
   assert.equal(wooCartIsEmpty({ items: [{ key: 'old' }], items_count: 1 }), false);
   assert.equal(wooCartIsEmpty(null), false);
+  assert.equal(wooCartMatchesRetry({ items: [{ id: 3699, quantity: 1 }] }, [{ id: 3699, quantity: 1 }]), true);
+  assert.equal(wooCartMatchesRetry({ items: [{ id: 3699, quantity: 2 }] }, [{ id: 3699, quantity: 1 }]), false);
+  assert.equal(wooCartMatchesRetry({ items: [] }, [{ id: 3699, quantity: 1 }]), false);
 });
 
 test('cancel flow returns only a non-sensitive cancellation state', () => {
@@ -94,6 +115,27 @@ test('WordPress bridge restores the enabled Standard Card gateway only during th
   assert.match(source, /'yes' === \$card->enabled/);
   assert.match(source, /999/);
   assert.doesNotMatch(source, /update_option\([^\n]*ppcp-card-button-gateway/);
+});
+
+test('declined Standard Card returns through a verified bridge and restores only its Woo cart lines', () => {
+  const plugin = readFileSync(join(__dirname, '../../wordpress/lock-city-v2-return-bridge/lock-city-v2-return-bridge.php'), 'utf8');
+  const route = readFileSync(join(__dirname, '../app/order-confirmation/recover/route.ts'), 'utf8');
+  const page = readFileSync(join(__dirname, '../app/order-confirmation/page.tsx'), 'utf8');
+  assert.match(plugin, /woocommerce_order_status_failed/);
+  assert.match(plugin, /ppcp_return_url_error_args/);
+  assert.match(plugin, /'lc_v2_payment'\] = 'failed'/);
+  assert.match(plugin, /lc_v2_failed_retry_items/);
+  assert.match(route, /result\.status !== "failed"/);
+  assert.match(route, /wooCartIsEmpty\(initial\)/);
+  assert.match(route, /wooCartMatchesRetry\(initial, result\.retryItems\)/);
+  assert.match(route, /wooStoreRequest\("cart\/add-item"/);
+  assert.match(route, /wooStoreRequest\("cart\/items"[\s\S]{0,120}method: "DELETE"/);
+  assert.match(route, /repeated: true/);
+  assert.match(page, /Payment declined/);
+  assert.match(page, /<FailedPaymentRecovery \/>/);
+  const checkout = readFileSync(join(__dirname, '../components/CheckoutForm.tsx'), 'utf8');
+  assert.match(checkout, /card-declined-recovery/);
+  assert.match(checkout, /Your bag was restored/);
 });
 
 test('paid cart cleanup requires the signed server result and is idempotent', () => {

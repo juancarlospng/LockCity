@@ -2,11 +2,18 @@ export const CHECKOUT_RESULT_COOKIE = "lc_checkout_result";
 
 export type CheckoutResultStatus = "paid" | "pending" | "failed";
 
+export interface RetryCartItem {
+  id: number;
+  quantity: number;
+}
+
 export interface VerifiedCheckoutResult {
   verified: true;
   status: CheckoutResultStatus;
   orderNumber: string;
   issuedAt: number;
+  retryItems?: RetryCartItem[];
+  retryCoupons?: string[];
 }
 
 function base64UrlEncode(bytes: Uint8Array): string {
@@ -33,7 +40,38 @@ export function parseBridgeVerification(value: unknown, issuedAt = Date.now()): 
   if (source.verified !== true || !validStatus(source.status) || !/^[A-Za-z0-9_-]{1,64}$/.test(orderNumber)) {
     throw new Error("Invalid checkout verification response.");
   }
-  return { verified: true, status: source.status, orderNumber, issuedAt };
+  const retryItemsSource = source.retry_items;
+  const retryCouponsSource = source.retry_coupons;
+  const retryItems = Array.isArray(retryItemsSource) ? retryItemsSource.map((entry) => {
+    if (!entry || typeof entry !== "object") throw new Error("Invalid checkout verification response.");
+    const item = entry as Record<string, unknown>;
+    const id = Number(item.id);
+    const quantity = Number(item.quantity);
+    if (!Number.isInteger(id) || id <= 0 || !Number.isInteger(quantity) || quantity <= 0 || quantity > 99) {
+      throw new Error("Invalid checkout verification response.");
+    }
+    return { id, quantity };
+  }) : [];
+  if (retryItems.length > 12 || (retryItems.length > 0 && source.status !== "failed")) {
+    throw new Error("Invalid checkout verification response.");
+  }
+  const retryCoupons = Array.isArray(retryCouponsSource) ? retryCouponsSource.map((entry) => {
+    if (typeof entry !== "string" || !/^[A-Za-z0-9._-]{1,64}$/.test(entry)) {
+      throw new Error("Invalid checkout verification response.");
+    }
+    return entry;
+  }) : [];
+  if (retryCoupons.length > 12 || (retryCoupons.length > 0 && source.status !== "failed")) {
+    throw new Error("Invalid checkout verification response.");
+  }
+  return {
+    verified: true,
+    status: source.status,
+    orderNumber,
+    issuedAt,
+    ...(retryItems.length ? { retryItems } : {}),
+    ...(retryCoupons.length ? { retryCoupons } : {}),
+  };
 }
 
 async function hmacKey(secret: string): Promise<CryptoKey> {
@@ -76,6 +114,8 @@ export async function verifyCheckoutResult(
       verified: source.verified,
       status: source.status,
       order_number: source.orderNumber,
+      retry_items: source.retryItems,
+      retry_coupons: source.retryCoupons,
     }, Number(source.issuedAt));
     if (!Number.isFinite(result.issuedAt) || result.issuedAt > now + 30_000 || now - result.issuedAt > 10 * 60_000) return null;
     return result;
@@ -98,4 +138,25 @@ export function wooCartIsEmpty(value: unknown): boolean {
   if (!value || typeof value !== "object") return false;
   const cart = value as Record<string, unknown>;
   return Array.isArray(cart.items) && cart.items.length === 0 && Number(cart.items_count) === 0;
+}
+
+export function wooCartMatchesRetry(value: unknown, expected: RetryCartItem[]): boolean {
+  if (!value || typeof value !== "object" || expected.length === 0) return false;
+  const items = (value as Record<string, unknown>).items;
+  if (!Array.isArray(items)) return false;
+  const totals = (entries: unknown[]) => {
+    const counts = new Map<number, number>();
+    for (const entry of entries) {
+      if (!entry || typeof entry !== "object") return null;
+      const source = entry as Record<string, unknown>;
+      const id = Number(source.id);
+      const quantity = Number(source.quantity);
+      if (!Number.isInteger(id) || id <= 0 || !Number.isInteger(quantity) || quantity <= 0) return null;
+      counts.set(id, (counts.get(id) ?? 0) + quantity);
+    }
+    return [...counts.entries()].sort(([left], [right]) => left - right)
+      .map(([id, quantity]) => `${id}:${quantity}`)
+      .join("|");
+  };
+  return totals(items) === totals(expected);
 }

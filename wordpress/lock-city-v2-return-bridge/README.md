@@ -21,3 +21,9 @@ customer data, and credentials are not put in a return URL.
 
 Cancellation goes through a fixed WooCommerce endpoint and returns to
 `/checkout?payment=cancelled`; it never creates a paid confirmation.
+
+Standard Card failures are captured only after WooCommerce marks the matching
+PayPal order failed. The bridge returns a verified failed result to V2, where
+the shopper may explicitly restore the failed order's product IDs and
+quantities. WooCommerce revalidates current products, prices and availability;
+no customer, payment or order-key data is exposed to the browser.
