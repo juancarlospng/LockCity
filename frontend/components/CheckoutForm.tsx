@@ -377,26 +377,19 @@ export function CheckoutForm() {
     }
   }, [invalidatePaymentPreparation, resetRecaptcha, runOperation]);
 
-  const updateCoupon = async (operation: () => Promise<CheckoutSnapshot>) => {
-    if (mutationActive.current) throw new Error("A checkout update is already in progress.");
-    mutationActive.current = true;
-    setBusy(true);
+  const updateCoupon = useCallback(async (operation: () => Promise<CheckoutSnapshot>) => {
     setError(undefined);
     resetRecaptcha();
-    preparationKeyRef.current = undefined;
-    setPrepared(undefined);
+    invalidatePaymentPreparation();
     try {
-      const next = await operation();
+      const next = await runOperation("refreshing_cart", operation);
       setCheckout(next);
-      await refreshCart().catch(() => undefined);
+      window.dispatchEvent(new CustomEvent("lock-city-cart-changed"));
     } catch (cause) {
       setError(cartErrorMessage(cause));
       throw cause;
-    } finally {
-      mutationActive.current = false;
-      setBusy(false);
     }
-  };
+  }, [invalidatePaymentPreparation, resetRecaptcha, runOperation]);
 
   const changeBilling = (name: AddressKey, value: string) => {
     resetRecaptcha();
