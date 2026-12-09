@@ -9,7 +9,8 @@ import {
 } from "@/lib/return-bridge-core";
 import {
   WooServerError,
-  cartTokenForRequest,
+  WC_CART_COOKIE,
+  createCheckoutRetrySession,
   sanitizedWooResponse,
   wooStoreRequest,
 } from "@/lib/woocommerce-server";
@@ -20,8 +21,6 @@ export const dynamic = "force-dynamic";
 const RECOVERED_COOKIE = "lc_checkout_cart_recovered";
 
 export async function POST() {
-  let token = "";
-  let started = false;
   try {
     const jar = await cookies();
     const signed = jar.get(CHECKOUT_RESULT_COOKIE)?.value ?? "";
@@ -41,41 +40,15 @@ export async function POST() {
       });
     }
 
-    token = cartTokenForRequest(jar);
-    const initial = await wooStoreRequest("cart", token, { method: "GET" });
-    if (!wooCartIsEmpty(initial)) {
-      if (!wooCartMatchesRetry(initial, result.retryItems)) {
+    const oldToken = jar.get(WC_CART_COOKIE)?.value ?? "";
+    if (oldToken) {
+      const initial = await wooStoreRequest("cart", oldToken, { method: "GET" });
+      if (!wooCartIsEmpty(initial) && !wooCartMatchesRetry(initial, result.retryItems)) {
         throw new WooServerError("Your bag changed. Review it before retrying payment.", 409, "cart_not_empty");
       }
-      const repeated = NextResponse.json({ recovered: true, repeated: true }, {
-        headers: { "Cache-Control": "no-store" },
-      });
-      repeated.cookies.set({
-        name: RECOVERED_COOKIE,
-        value: receipt,
-        httpOnly: true,
-        secure: process.env.NODE_ENV === "production",
-        sameSite: "lax",
-        path: "/order-confirmation",
-        maxAge: 10 * 60,
-      });
-      return repeated;
     }
 
-    for (const item of result.retryItems) {
-      started = true;
-      await wooStoreRequest("cart/add-item", token, {
-        method: "POST",
-        body: JSON.stringify(item),
-      });
-    }
-    for (const code of result.retryCoupons ?? []) {
-      await wooStoreRequest("cart/apply-coupon", token, {
-        method: "POST",
-        body: JSON.stringify({ code }),
-      });
-    }
-
+    const token = await createCheckoutRetrySession(result.retryItems, result.retryCoupons);
     const recovered = await wooStoreRequest("cart", token, { method: "GET" });
     if (!wooCartMatchesRetry(recovered, result.retryItems)) {
       throw new WooServerError("WooCommerce did not restore the bag.");
@@ -93,12 +66,17 @@ export async function POST() {
       path: "/order-confirmation",
       maxAge: 10 * 60,
     });
+    response.cookies.set({
+      name: WC_CART_COOKIE,
+      value: token,
+      httpOnly: true,
+      secure: process.env.NODE_ENV === "production",
+      sameSite: "lax",
+      path: "/",
+      maxAge: 60 * 60 * 24 * 30,
+    });
     return response;
   } catch (error) {
-    if (started && token) {
-      try { await wooStoreRequest("cart/items", token, { method: "DELETE" }); }
-      catch { /* Keep the original sanitized recovery error. */ }
-    }
     return sanitizedWooResponse(error);
   }
 }

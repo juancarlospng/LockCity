@@ -128,14 +128,15 @@ test('declined Standard Card returns through a verified bridge and restores only
   assert.match(route, /result\.status !== "failed"/);
   assert.match(route, /wooCartIsEmpty\(initial\)/);
   assert.match(route, /wooCartMatchesRetry\(initial, result\.retryItems\)/);
-  assert.match(route, /wooStoreRequest\("cart\/add-item"/);
-  assert.match(route, /wooStoreRequest\("cart\/items"[\s\S]{0,120}method: "DELETE"/);
+  assert.match(route, /createCheckoutRetrySession\(result\.retryItems, result\.retryCoupons\)/);
+  assert.match(route, /name: WC_CART_COOKIE/);
   assert.match(route, /repeated: true/);
   assert.match(page, /Payment declined/);
   assert.match(page, /<FailedPaymentRecovery \/>/);
   const checkout = readFileSync(join(__dirname, '../components/CheckoutForm.tsx'), 'utf8');
   assert.match(checkout, /card-declined-recovery/);
   assert.match(checkout, /Your bag was restored/);
+  assert.match(checkout, /searchParams\.get\("fresh"\) === "1"[\s\S]{0,160}client\.startFreshSession\(\)/);
 });
 
 test('paid cart cleanup requires the signed server result and is idempotent', () => {

@@ -22,7 +22,6 @@ import {
 } from "@/lib/checkout-core";
 import { checkoutOperationQueue, LatestCheckoutIntent } from "@/lib/checkout-orchestrator";
 import { CheckoutRecaptcha } from "@/components/CheckoutRecaptcha";
-import { checkoutHrefForEnvironment } from "@/lib/staging-aw26";
 import { formatPrice } from "@/lib/utils";
 import { isPreorderCartItem } from "@/lib/preorder";
 import { getAttribution } from "@/lib/attribution";
@@ -274,9 +273,7 @@ export function CheckoutForm() {
     const start = async () => {
       if (searchParams.get("fresh") === "1" && !freshSessionStarted.current) {
         freshSessionStarted.current = true;
-        if (checkoutHrefForEnvironment() === "/checkout?fresh=1") {
-          await client.startFreshSession();
-        }
+        await client.startFreshSession();
         window.history.replaceState(null, "", "/checkout");
       }
       return Promise.all([client.getCart(), client.getCountries()]);

@@ -1,6 +1,7 @@
 import "server-only";
 import { CartApiError } from "./cart-core";
 import type { PayPalPaymentMethod } from "./checkout-core";
+import type { RetryCartItem } from "./return-bridge-core";
 import { NORMAL_CART_COOKIE, selectCartSession } from "./controlled-cart-session";
 import { preorderRuntimeConfiguration } from "./preorder";
 import { normalizeWooError, wooCheckoutLog } from "./woo-error";
@@ -123,6 +124,35 @@ export async function renewStagingCheckoutSession(oldToken: string): Promise<str
       billing_address: billing,
       shipping_address: shipping,
     });
+    const payload: unknown = await response.json().catch(() => null);
+    if (!response.ok) throw sanitizeWooError(payload, response.status);
+    freshToken = response.headers.get("cart-token") ?? freshToken;
+  }
+  return freshToken;
+}
+
+/** Start a new Woo session after a signed failed payment without reusing its order state. */
+export async function createCheckoutRetrySession(
+  items: RetryCartItem[],
+  coupons: string[] = [],
+): Promise<string> {
+  if (items.length === 0 || items.length > 12 || coupons.length > 12) {
+    throw new WooServerError("The failed checkout cannot be restored.", 400, "retry_cart_invalid");
+  }
+  const freshResponse = await storeCartRequest("cart");
+  const freshCart: unknown = await freshResponse.json().catch(() => null);
+  if (!freshResponse.ok) throw sanitizeWooError(freshCart, freshResponse.status);
+  let freshToken = freshResponse.headers.get("cart-token") ?? "";
+  if (!freshToken) throw new WooServerError("WooCommerce did not create a fresh cart session.", 502, "fresh_session_failed");
+
+  for (const item of items) {
+    const response = await storeCartRequest("cart/add-item", freshToken, item);
+    const payload: unknown = await response.json().catch(() => null);
+    if (!response.ok) throw sanitizeWooError(payload, response.status);
+    freshToken = response.headers.get("cart-token") ?? freshToken;
+  }
+  for (const code of coupons) {
+    const response = await storeCartRequest("cart/apply-coupon", freshToken, { code });
     const payload: unknown = await response.json().catch(() => null);
     if (!response.ok) throw sanitizeWooError(payload, response.status);
     freshToken = response.headers.get("cart-token") ?? freshToken;
