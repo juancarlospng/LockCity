@@ -123,6 +123,9 @@ test('declined Standard Card returns through a verified bridge and restores only
   const page = readFileSync(join(__dirname, '../app/order-confirmation/page.tsx'), 'utf8');
   assert.match(plugin, /woocommerce_order_status_failed/);
   assert.match(plugin, /ppcp_return_url_error_args/);
+  assert.match(plugin, /function lc_v2_current_bridge_code\(\): string/);
+  assert.match(plugin, /\$GLOBALS\['lc_v2_bridge_code'\] = \$code/);
+  assert.match(plugin, /\$request_code[\s\S]{0,240}\$_COOKIE\['lc_v2_bridge'\]/);
   assert.match(plugin, /'lc_v2_payment'\] = 'failed'/);
   assert.match(plugin, /lc_v2_failed_retry_items/);
   assert.match(route, /result\.status !== "failed"/);

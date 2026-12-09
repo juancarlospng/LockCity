@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Lock City V2 Return Bridge
  * Description: Validates WooCommerce PayPal returns before handing a one-time result to Lock City V2.
- * Version: 0.2.6
+ * Version: 0.2.7
  * Requires PHP: 7.4
  * Requires Plugins: woocommerce, woocommerce-paypal-payments
  */
@@ -147,7 +147,11 @@ function lc_v2_is_verified_result( $result ): bool {
 		&& is_string( $result['order_number'] );
 }
 
-function lc_v2_bridge_code_from_cookie(): string {
+function lc_v2_current_bridge_code(): string {
+	$request_code = isset( $GLOBALS['lc_v2_bridge_code'] ) ? (string) $GLOBALS['lc_v2_bridge_code'] : '';
+	if ( preg_match( '/^[A-Za-z0-9_-]{43}$/', $request_code ) ) {
+		return $request_code;
+	}
 	$code = isset( $_COOKIE['lc_v2_bridge'] ) ? sanitize_text_field( wp_unslash( $_COOKIE['lc_v2_bridge'] ) ) : '';
 	return preg_match( '/^[A-Za-z0-9_-]{43}$/', $code ) ? $code : '';
 }
@@ -184,6 +188,7 @@ function lc_v2_queue_order_result( WC_Order $order ): ?string {
 		),
 		5 * MINUTE_IN_SECONDS
 	);
+	$GLOBALS['lc_v2_bridge_code'] = $code;
 	wc_setcookie( 'lc_v2_bridge', $code, time() + ( 5 * MINUTE_IN_SECONDS ), true, true );
 	return $code;
 }
@@ -239,7 +244,7 @@ add_action(
 add_filter(
 	'ppcp_return_url_error_args',
 	static function ( array $args ): array {
-		$code   = lc_v2_bridge_code_from_cookie();
+		$code   = lc_v2_current_bridge_code();
 		$result = $code ? lc_v2_verified_order_result( get_transient( lc_v2_transient_key( $code ) ) ) : null;
 		if ( is_array( $result ) && 'failed' === $result['status'] ) {
 			$args['lc_v2_payment'] = 'failed';
@@ -306,7 +311,7 @@ add_action(
 	static function (): void {
 		$payment = isset( $_GET['lc_v2_payment'] ) ? sanitize_key( wp_unslash( $_GET['lc_v2_payment'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended
 		if ( 'failed' === $payment ) {
-			$code   = lc_v2_bridge_code_from_cookie();
+			$code   = lc_v2_current_bridge_code();
 			$result = $code ? lc_v2_verified_order_result( get_transient( lc_v2_transient_key( $code ) ) ) : null;
 			if ( is_array( $result ) && 'failed' === $result['status'] ) {
 				wp_safe_redirect( home_url( '/?wc-api=lock_city_v2_complete' ), 303, 'Lock City V2' );
@@ -337,7 +342,7 @@ add_action(
 add_action(
 	'woocommerce_api_lock_city_v2_complete',
 	static function (): void {
-		$code   = lc_v2_bridge_code_from_cookie();
+		$code   = lc_v2_current_bridge_code();
 		$record = $code ? get_transient( lc_v2_transient_key( $code ) ) : false;
 		if ( null === lc_v2_verified_order_result( $record ) ) {
 			wp_die( esc_html__( 'The checkout result could not be verified.', 'lock-city-v2' ), '', array( 'response' => 400 ) );
