@@ -106,15 +106,29 @@ test('checkout result redemption retries only transient transport or server fail
 
 test('WordPress bridge restores the enabled Standard Card gateway only during the PayPal return', () => {
   const source = readFileSync(join(__dirname, '../../wordpress/lock-city-v2-return-bridge/lock-city-v2-return-bridge.php'), 'utf8');
-  assert.match(source, /function lc_v2_is_paypal_gateway/);
+  assert.match(source, /Version: 0\.3\.4/);
+  assert.match(source, /function lc_v2_is_allowed_paypal_gateway/);
   assert.match(source, /array\( 'ppcp-gateway', 'ppcp-card-button-gateway' \)/);
+  assert.match(source, /function lc_v2_is_paypal_return_workaround_request\(\): bool/);
+  assert.match(source, /https:\/\/pruebasv2\.lockcityclothes\.com/);
+  assert.match(source, /https:\/\/commerce\.lockcityclothes\.com/);
+  assert.match(source, /\$home_url === \$site_url/);
   assert.match(source, /woocommerce_available_payment_gateways/);
-  assert.match(source, /'ppc-return-url' !== \$endpoint/);
-  assert.match(source, /isset\( \$methods\['ppcp-card-button-gateway'\] \)/);
-  assert.match(source, /\$gateways\['ppcp-card-button-gateway'\]/);
-  assert.match(source, /'yes' === \$card->enabled/);
+  assert.match(source, /isset\( \$available_gateways\['ppcp-card-button-gateway'\] \)/);
+  assert.match(source, /\$all_gateways\['ppcp-card-button-gateway'\]/);
+  assert.match(source, /'yes' !== \(string\) \$card_gateway->enabled/);
   assert.match(source, /999/);
   assert.doesNotMatch(source, /update_option\([^\n]*ppcp-card-button-gateway/);
+});
+
+test('PayPal failure recovery is scoped to the exact allowlisted return request', () => {
+  const source = readFileSync(join(__dirname, '../../wordpress/lock-city-v2-return-bridge/lock-city-v2-return-bridge.php'), 'utf8');
+  assert.match(source, /function lc_v2_failed_order_from_return_token\(\): \?WC_Order[\s\S]*! lc_v2_is_paypal_return_workaround_request\(\)/);
+  assert.match(source, /'woocommerce_order_status_failed'[\s\S]*! lc_v2_is_paypal_return_workaround_request\(\)/);
+  assert.match(source, /'ppcp_return_url_error_args'[\s\S]*! lc_v2_is_paypal_return_workaround_request\(\)/);
+  assert.match(source, /'wp_redirect'[\s\S]*! lc_v2_is_paypal_return_workaround_request\(\)/);
+  assert.match(source, /home_url\( '\/\?wc-api=lock_city_v2_complete' \)/);
+  assert.doesNotMatch(source, /wp_redirect\(\s*\$_(?:GET|POST|REQUEST)/);
 });
 
 test('declined Standard Card returns through a verified bridge and restores only its Woo cart lines', () => {
@@ -186,13 +200,19 @@ test('WordPress bridge secret settings are admin-only, nonce-protected and never
   assert.doesNotMatch(source, /value="<\?php echo[^\n]*bridge_secret/);
 });
 
-test('WordPress bridge permits isolated staging secret rotation without changing Production precedence', () => {
+test('WordPress bridge keeps Production constant precedence and allowlists frontend handoff URLs', () => {
   const source = readFileSync(join(__dirname, '../../wordpress/lock-city-v2-return-bridge/lock-city-v2-return-bridge.php'), 'utf8');
-  assert.match(source, /function lc_v2_is_staging_host\(\): bool/);
+  const constantCheck = source.indexOf("defined( 'LOCK_CITY_V2_BRIDGE_SECRET' )");
+  const optionRead = source.indexOf("get_option( 'lc_v2_bridge_secret'", constantCheck);
+  assert.ok(constantCheck >= 0 && optionRead > constantCheck);
   assert.match(source, /pruebasv2\.lockcityclothes\.com/);
-  assert.match(source, /return 'https:\/\/lock-city-staging\.vercel\.app'/);
-  assert.match(source, /lc_v2_is_staging_host\(\) && strlen\( \$stored \) >= 32/);
-  assert.match(source, /if \( defined\( 'LOCK_CITY_V2_BRIDGE_SECRET' \) \)/);
+  assert.match(source, /'https' === strtolower\( \(string\) \$parts\['scheme'\] \)/);
+  assert.match(source, /lock-city-staging\.vercel\.app/);
+  assert.match(source, /lockcityclothes\.com/);
+  assert.match(source, /empty\( \$parts\['user'\] \)/);
+  assert.match(source, /empty\( \$parts\['pass'\] \)/);
+  assert.match(source, /empty\( \$parts\['query'\] \)/);
+  assert.match(source, /empty\( \$parts\['fragment'\] \)/);
 });
 
 test('generic Store API proxy blocks a direct checkout POST', () => {

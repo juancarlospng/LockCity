@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Lock City V2 Return Bridge
  * Description: Validates WooCommerce PayPal returns before handing a one-time result to Lock City V2.
- * Version: 0.2.9
+ * Version: 0.3.4
  * Requires PHP: 7.4
  * Requires Plugins: woocommerce, woocommerce-paypal-payments
  */
@@ -10,29 +10,33 @@
 defined( 'ABSPATH' ) || exit;
 
 function lc_v2_frontend_url(): string {
-	if ( lc_v2_is_staging_host() ) {
-		return 'https://lock-city-staging.vercel.app';
-	}
-	$url = defined( 'LOCK_CITY_V2_URL' ) ? (string) LOCK_CITY_V2_URL : 'https://lock-city.vercel.app';
-	return untrailingslashit( esc_url_raw( $url ) );
+	$wp_host = strtolower( (string) wp_parse_url( home_url(), PHP_URL_HOST ) );
+	$default = 'pruebasv2.lockcityclothes.com' === $wp_host
+		? 'https://lock-city-staging.vercel.app'
+		: 'https://lock-city.vercel.app';
+	$url = defined( 'LOCK_CITY_V2_URL' ) ? (string) LOCK_CITY_V2_URL : $default;
+	$parts = wp_parse_url( $url );
+	$host  = is_array( $parts ) && isset( $parts['host'] ) ? strtolower( (string) $parts['host'] ) : '';
+	$valid = is_array( $parts )
+		&& isset( $parts['scheme'] )
+		&& 'https' === strtolower( (string) $parts['scheme'] )
+		&& in_array( $host, array( 'lock-city.vercel.app', 'lock-city-staging.vercel.app', 'lockcityclothes.com', 'www.lockcityclothes.com' ), true )
+		&& empty( $parts['user'] )
+		&& empty( $parts['pass'] )
+		&& empty( $parts['query'] )
+		&& empty( $parts['fragment'] );
+	return $valid ? untrailingslashit( esc_url_raw( $url ) ) : $default;
 }
 
-function lc_v2_is_staging_host(): bool {
-	$host = isset( $_SERVER['HTTP_HOST'] ) ? strtolower( sanitize_text_field( wp_unslash( $_SERVER['HTTP_HOST'] ) ) ) : '';
-	return 'pruebasv2.lockcityclothes.com' === preg_replace( '/:\d+$/', '', $host );
+function lc_v2_is_allowed_paypal_gateway( string $gateway ): bool {
+	return in_array( $gateway, array( 'ppcp-gateway', 'ppcp-card-button-gateway' ), true );
 }
 
 function lc_v2_bridge_secret(): string {
-	$stored = (string) get_option( 'lc_v2_bridge_secret', '' );
-	// Staging administrators rotate this isolated secret from the plugin screen.
-	// Production continues to prefer the deployment-managed constant.
-	if ( lc_v2_is_staging_host() && strlen( $stored ) >= 32 ) {
-		return $stored;
-	}
 	if ( defined( 'LOCK_CITY_V2_BRIDGE_SECRET' ) ) {
 		return (string) LOCK_CITY_V2_BRIDGE_SECRET;
 	}
-	return $stored;
+	return (string) get_option( 'lc_v2_bridge_secret', '' );
 }
 
 function lc_v2_store_bridge_secret( string $secret ): bool {
@@ -105,8 +109,21 @@ function lc_v2_code(): string {
 	return rtrim( strtr( base64_encode( random_bytes( 32 ) ), '+/', '-_' ), '=' );
 }
 
-function lc_v2_is_paypal_gateway( string $payment_method ): bool {
-	return in_array( $payment_method, array( 'ppcp-gateway', 'ppcp-card-button-gateway' ), true );
+function lc_v2_paypal_return_workaround_urls(): array {
+	return array(
+		'https://pruebasv2.lockcityclothes.com',
+		'https://commerce.lockcityclothes.com',
+	);
+}
+
+function lc_v2_is_paypal_return_workaround_request(): bool {
+	$home_url = untrailingslashit( home_url() );
+	$site_url = untrailingslashit( site_url() );
+	$endpoint = isset( $_GET['wc-ajax'] ) ? sanitize_key( wp_unslash( $_GET['wc-ajax'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+
+	return $home_url === $site_url
+		&& in_array( $home_url, lc_v2_paypal_return_workaround_urls(), true )
+		&& 'ppc-return-url' === $endpoint;
 }
 
 /**
@@ -114,22 +131,35 @@ function lc_v2_is_paypal_gateway( string $payment_method ): bool {
  * replaces the WooCommerce session during the full-page return flow. Restore
  * only that enabled gateway, and only for the plugin's own return endpoint.
  */
-add_filter(
-	'woocommerce_available_payment_gateways',
-	static function ( $methods ) {
-		$endpoint = isset( $_GET['wc-ajax'] ) ? sanitize_key( wp_unslash( $_GET['wc-ajax'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended
-		if ( 'ppc-return-url' !== $endpoint || ! is_array( $methods ) || isset( $methods['ppcp-card-button-gateway'] ) ) {
-			return $methods;
-		}
-		$gateways = WC()->payment_gateways()->payment_gateways();
-		$card     = $gateways['ppcp-card-button-gateway'] ?? null;
-		if ( $card instanceof WC_Payment_Gateway && 'yes' === $card->enabled ) {
-			$methods['ppcp-card-button-gateway'] = $card;
-		}
-		return $methods;
-	},
-	999
-);
+function lc_v2_restore_card_gateway_on_paypal_return( array $available_gateways ): array {
+	if ( ! lc_v2_is_paypal_return_workaround_request() ) {
+		return $available_gateways;
+	}
+	if ( isset( $available_gateways['ppcp-card-button-gateway'] ) || ! function_exists( 'WC' ) ) {
+		return $available_gateways;
+	}
+
+	$woocommerce = WC();
+	if ( ! $woocommerce || ! is_callable( array( $woocommerce, 'payment_gateways' ) ) ) {
+		return $available_gateways;
+	}
+	$registry = $woocommerce->payment_gateways();
+	if ( ! $registry || ! is_callable( array( $registry, 'payment_gateways' ) ) ) {
+		return $available_gateways;
+	}
+	$all_gateways = $registry->payment_gateways();
+	$card_gateway = is_array( $all_gateways ) && isset( $all_gateways['ppcp-card-button-gateway'] )
+		? $all_gateways['ppcp-card-button-gateway']
+		: null;
+	if ( ! is_object( $card_gateway ) || 'yes' !== (string) $card_gateway->enabled ) {
+		return $available_gateways;
+	}
+
+	$available_gateways['ppcp-card-button-gateway'] = $card_gateway;
+	return $available_gateways;
+}
+
+add_filter( 'woocommerce_available_payment_gateways', 'lc_v2_restore_card_gateway_on_paypal_return', 999 );
 
 function lc_v2_transient_key( string $code ): string {
 	return 'lc_v2_checkout_' . hash( 'sha256', $code );
@@ -163,9 +193,8 @@ function lc_v2_current_bridge_code(): string {
  * link when no bridge code was queued earlier in the request.
  */
 function lc_v2_failed_order_from_return_token(): ?WC_Order {
-	$endpoint = isset( $_GET['wc-ajax'] ) ? sanitize_key( wp_unslash( $_GET['wc-ajax'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended
 	$token    = isset( $_GET['token'] ) ? sanitize_text_field( wp_unslash( $_GET['token'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended
-	if ( 'ppc-return-url' !== $endpoint || 1 !== preg_match( '/^[A-Z0-9]{17}$/', $token ) ) {
+	if ( ! lc_v2_is_paypal_return_workaround_request() || 1 !== preg_match( '/^[A-Z0-9]{17}$/', $token ) ) {
 		return null;
 	}
 	$orders = wc_get_orders(
@@ -231,7 +260,7 @@ function lc_v2_verified_order_result( $record ): ?array {
 	}
 	$order = wc_get_order( absint( $record['order_id'] ) );
 	if ( ! $order instanceof WC_Order
-		|| ! lc_v2_is_paypal_gateway( $order->get_payment_method() )
+		|| ! lc_v2_is_allowed_paypal_gateway( $order->get_payment_method() )
 		|| ! hash_equals( $order->get_order_key(), (string) $record['order_key'] ) ) {
 		return null;
 	}
@@ -259,8 +288,7 @@ function lc_v2_verified_order_result( $record ): ?array {
 add_action(
 	'woocommerce_order_status_failed',
 	static function ( int $order_id, $order ): void {
-		$endpoint = isset( $_GET['wc-ajax'] ) ? sanitize_key( wp_unslash( $_GET['wc-ajax'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended
-		if ( 'ppc-return-url' !== $endpoint ) {
+		if ( ! lc_v2_is_paypal_return_workaround_request() ) {
 			return;
 		}
 		$order = $order instanceof WC_Order ? $order : wc_get_order( $order_id );
@@ -276,6 +304,9 @@ add_action(
 add_filter(
 	'ppcp_return_url_error_args',
 	static function ( array $args ): array {
+		if ( ! lc_v2_is_paypal_return_workaround_request() ) {
+			return $args;
+		}
 		$code   = lc_v2_current_bridge_code();
 		$result = $code ? lc_v2_verified_order_result( get_transient( lc_v2_transient_key( $code ) ) ) : null;
 		if ( ! is_array( $result ) || 'failed' !== $result['status'] ) {
@@ -300,8 +331,7 @@ add_filter(
 add_filter(
 	'wp_redirect',
 	static function ( string $location, int $status ): string {
-		$endpoint = isset( $_GET['wc-ajax'] ) ? sanitize_key( wp_unslash( $_GET['wc-ajax'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended
-		if ( 'ppc-return-url' !== $endpoint ) {
+		if ( ! lc_v2_is_paypal_return_workaround_request() ) {
 			return $location;
 		}
 		$query = wp_parse_url( $location, PHP_URL_QUERY );
@@ -326,7 +356,7 @@ add_filter(
 add_filter(
 	'ppcp_create_order_request_body_data',
 	static function ( array $data, string $payment_method ): array {
-		if ( ! lc_v2_is_paypal_gateway( $payment_method ) || empty( $data['payment_source']['paypal'] ) ) {
+		if ( ! lc_v2_is_allowed_paypal_gateway( $payment_method ) || empty( $data['payment_source']['paypal'] ) ) {
 			return $data;
 		}
 		$cancel_url = home_url( '/?wc-api=lock_city_v2_cancel' );
@@ -357,7 +387,7 @@ add_filter(
 	'woocommerce_get_return_url',
 	static function ( string $return_url, $order ): string {
 		$endpoint = isset( $_GET['wc-ajax'] ) ? sanitize_key( wp_unslash( $_GET['wc-ajax'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended
-		if ( 'ppc-return-url' !== $endpoint || ! $order instanceof WC_Order || ! lc_v2_is_paypal_gateway( $order->get_payment_method() ) ) {
+		if ( 'ppc-return-url' !== $endpoint || ! $order instanceof WC_Order || ! lc_v2_is_allowed_paypal_gateway( $order->get_payment_method() ) ) {
 			return $return_url;
 		}
 		if ( null === lc_v2_queue_order_result( $order ) ) {
@@ -393,7 +423,7 @@ add_action(
 		$order_key = isset( $_GET['key'] ) ? wc_clean( wp_unslash( $_GET['key'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended
 		$order = $order_id > 0 ? wc_get_order( $order_id ) : false;
 		if ( ! $order instanceof WC_Order
-			|| ! lc_v2_is_paypal_gateway( $order->get_payment_method() )
+			|| ! lc_v2_is_allowed_paypal_gateway( $order->get_payment_method() )
 			|| '' === $order_key
 			|| ! hash_equals( $order->get_order_key(), $order_key ) ) {
 			return;
