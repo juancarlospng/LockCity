@@ -21,7 +21,7 @@ test('global metadata uses the configured origin and title template', () => {
   assert.match(layout, /metadataBase: siteUrl\(\)/);
   assert.match(layout, /template: `%s \| \$\{SITE_NAME\}`/);
   assert.match(layout, /robots: publicRobots\(\)/);
-  assert.match(layout, /url: "\/favicon\.ico"/);
+  assert.match(layout, /url: "\/favicon\.ico\?v=lockmark-20261216"/);
 });
 
 test('security headers harden every route while CSP remains report-only', () => {
@@ -39,11 +39,13 @@ test('security headers harden every route while CSP remains report-only', () => 
   }
 });
 
-test('favicon route reuses the current Lock City dot and wordmark initials', () => {
+test('favicon route uses the Lock City padlock mark', () => {
   const icon = read('app/favicon.ico/route.ts');
-  assert.match(icon, /aria-label="Lock City"/);
+  assert.match(icon, /aria-label="Lock City lock"/);
   assert.match(icon, /Content-Type": "image\/svg\+xml/);
-  assert.match(icon, /circle/);
+  assert.match(icon, /stroke-linecap="round"/);
+  assert.match(icon, /x="14" y="29" width="36" height="27"/);
+  assert.doesNotMatch(icon, /<circle/);
 });
 
 test('transactional and confirmation pages are explicitly noindex', () => {

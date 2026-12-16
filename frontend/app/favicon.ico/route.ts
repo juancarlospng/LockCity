@@ -1,8 +1,8 @@
 const BRAND_FAVICON = `
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Lock City">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Lock City lock">
   <rect width="64" height="64" fill="#050505"/>
-  <circle cx="12" cy="16" r="4" fill="#f1efe9"/>
-  <path fill="#f1efe9" d="M16 26h7v24h14v7H16V26Zm26 0h17v7H49v17h10v7H42V26Z"/>
+  <path d="M22 31v-8a10 10 0 0 1 20 0v8" fill="none" stroke="#f1efe9" stroke-width="6" stroke-linecap="round"/>
+  <rect x="14" y="29" width="36" height="27" rx="1" fill="#f1efe9"/>
 </svg>`.trim();
 
 export function GET() {

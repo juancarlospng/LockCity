@@ -32,8 +32,8 @@ export const metadata: Metadata = {
   title: { default: SITE_NAME, template: `%s | ${SITE_NAME}` },
   description: SITE_DESCRIPTION,
   icons: {
-    icon: [{ url: "/favicon.ico", type: "image/svg+xml" }],
-    shortcut: "/favicon.ico",
+    icon: [{ url: "/favicon.ico?v=lockmark-20261216", type: "image/svg+xml" }],
+    shortcut: "/favicon.ico?v=lockmark-20261216",
   },
   alternates: { canonical: absoluteUrl("/") },
   robots: publicRobots(),
