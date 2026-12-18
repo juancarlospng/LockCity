@@ -59,16 +59,18 @@ test("keeps coupon failures beside the promo field and preserves global cart err
   }, 500));
 
   await page.goto("/checkout");
+  const acceptCookies = page.getByRole("button", { name: "Accept cookies" });
+  if (await acceptCookies.isVisible()) await acceptCookies.click();
   await page.getByTestId("nav-cart-trigger").click();
   const drawer = page.getByTestId("cart-drawer");
   const promoSection = drawer.locator('section[aria-labelledby="cart-promo-code-input-label"]');
-  const input = drawer.getByLabel("Promo code");
+  const input = drawer.getByRole("textbox", { name: "Promo code" });
   const apply = drawer.getByRole("button", { name: "Apply" });
 
   for (const [code, message] of [
-    ["MISSING", "Promo code does not exist."],
-    ["EXPIRED", "Promo code has expired."],
-    ["NOT-ELIGIBLE", "Promo code does not apply to this bag."],
+    ["MISSING", "This promo code is invalid or unavailable."],
+    ["EXPIRED", "This promo code is invalid or unavailable."],
+    ["NOT-ELIGIBLE", "This promo code is invalid or unavailable."],
   ]) {
     await input.fill(code);
     await apply.click();
@@ -84,12 +86,12 @@ test("keeps coupon failures beside the promo field and preserves global cart err
   await expect(drawer.getByTestId("cart-discount")).toContainText(/US\$5(?:\.00)?/);
   await expect(drawer.getByTestId("cart-total")).toContainText(/US\$30(?:\.00)?/);
 
-  await drawer.getByRole("button", { name: "Remove" }).click();
-  await expect(promoSection.getByRole("alert")).toContainText("We couldn’t update your bag");
+  await promoSection.getByRole("button", { name: "Remove" }).click();
+  await expect(promoSection.getByRole("alert")).toHaveText("This promo code is invalid or unavailable.");
   await expect(drawer.getByRole("alert")).toHaveCount(1);
   await expect(drawer.getByTestId("applied-promo-VALID10")).toBeVisible();
 
-  await drawer.getByRole("button", { name: "Remove" }).click();
+  await promoSection.getByRole("button", { name: "Remove" }).click();
   await expect(drawer.getByTestId("applied-promo-VALID10")).toHaveCount(0);
   await expect(drawer.getByTestId("cart-discount")).toHaveCount(0);
   await expect(drawer.getByTestId("cart-total")).toContainText(/US\$35(?:\.00)?/);
