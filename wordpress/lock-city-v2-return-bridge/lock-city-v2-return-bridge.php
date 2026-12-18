@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Lock City V2 Return Bridge
  * Description: Validates WooCommerce PayPal returns before handing a one-time result to Lock City V2.
- * Version: 0.3.4
+ * Version: 0.3.5
  * Requires PHP: 7.4
  * Requires Plugins: woocommerce, woocommerce-paypal-payments
  */
@@ -48,6 +48,52 @@ function lc_v2_store_bridge_secret( string $secret ): bool {
 	}
 	return update_option( 'lc_v2_bridge_secret', $secret, false );
 }
+
+/** Register the opaque checkout-attempt capability on Store API checkout. */
+function lc_v2_register_return_extension(): void {
+	$schema = '\\Automattic\\WooCommerce\\StoreApi\\Schemas\\V1\\CheckoutSchema';
+	if ( ! function_exists( 'woocommerce_store_api_register_endpoint_data' ) || ! class_exists( $schema ) ) {
+		return;
+	}
+	woocommerce_store_api_register_endpoint_data(
+		array(
+			'endpoint'        => $schema::IDENTIFIER,
+			'namespace'       => 'lock-city-return',
+			'data_callback'   => static function (): array { return array(); },
+			'schema_callback' => static function (): array {
+				return array( 'attempt_token' => array( 'type' => 'string', 'maxLength' => 43 ) );
+			},
+			'schema_type'     => ARRAY_A,
+		)
+	);
+}
+add_action( 'woocommerce_blocks_loaded', 'lc_v2_register_return_extension' );
+
+/** Persist only the hash of the browser-bound checkout capability. */
+function lc_v2_persist_return_attempt( WC_Order $order, WP_REST_Request $request ): void {
+	$extensions = $request->get_param( 'extensions' );
+	$payload    = is_array( $extensions ) && isset( $extensions['lock-city-return'] )
+		&& is_array( $extensions['lock-city-return'] ) ? $extensions['lock-city-return'] : array();
+	$token = isset( $payload['attempt_token'] ) && is_string( $payload['attempt_token'] )
+		? $payload['attempt_token'] : '';
+	if ( '' === $token ) {
+		return; // Backwards-compatible with checkouts started before bridge 0.3.5.
+	}
+	if ( 1 !== preg_match( '/^[A-Za-z0-9_-]{43}$/', $token ) ) {
+		throw new \Automattic\WooCommerce\StoreApi\Exceptions\RouteException(
+			'lock_city_invalid_checkout_attempt',
+			'Checkout attempt could not be verified.',
+			400
+		);
+	}
+	$order->update_meta_data( '_lock_city_checkout_attempt_hash', hash( 'sha256', $token ) );
+}
+add_action(
+	'woocommerce_store_api_checkout_update_order_from_request',
+	'lc_v2_persist_return_attempt',
+	PHP_INT_MAX,
+	2
+);
 
 add_action(
 	'admin_menu',
@@ -177,6 +223,56 @@ function lc_v2_is_verified_result( $result ): bool {
 		&& is_string( $result['order_number'] );
 }
 
+/** Return bounded line identifiers used to clear only the purchased units. */
+function lc_v2_purchased_items( WC_Order $order ): array {
+	$items = array();
+	foreach ( $order->get_items( 'line_item' ) as $item ) {
+		if ( ! $item instanceof WC_Order_Item_Product ) {
+			continue;
+		}
+		$id       = $item->get_variation_id() ?: $item->get_product_id();
+		$quantity = $item->get_quantity();
+		if ( $id > 0 && $quantity > 0 && $quantity <= 99 ) {
+			$items[] = array( 'id' => $id, 'quantity' => $quantity );
+		}
+		if ( count( $items ) > 24 ) {
+			return array();
+		}
+	}
+	return $items;
+}
+
+/** Build a sanitized result from WooCommerce, the payment authority. */
+function lc_v2_order_result( WC_Order $order ): ?array {
+	if ( ! lc_v2_is_allowed_paypal_gateway( $order->get_payment_method() ) ) {
+		return null;
+	}
+	$result = array(
+		'verified'     => true,
+		'status'       => $order->is_paid() ? 'paid' : ( $order->has_status( array( 'pending', 'on-hold' ) ) ? 'pending' : 'failed' ),
+		'order_number' => (string) $order->get_order_number(),
+	);
+	if ( 'paid' === $result['status'] ) {
+		$result['purchased_items'] = lc_v2_purchased_items( $order );
+		if ( empty( $result['purchased_items'] ) ) {
+			return null;
+		}
+	}
+	if ( 'failed' === $result['status'] ) {
+		$result['retry_items']   = lc_v2_failed_retry_items( $order );
+		$retry_coupons = array_values(
+			array_filter(
+				array_map( 'sanitize_text_field', $order->get_coupon_codes() ),
+				static function ( string $code ): bool {
+					return 1 === preg_match( '/^[A-Za-z0-9._-]{1,64}$/', $code );
+				}
+			)
+		);
+		$result['retry_coupons'] = count( $retry_coupons ) <= 12 ? $retry_coupons : array();
+	}
+	return $result;
+}
+
 function lc_v2_current_bridge_code(): string {
 	$request_code = isset( $GLOBALS['lc_v2_bridge_code'] ) ? (string) $GLOBALS['lc_v2_bridge_code'] : '';
 	if ( preg_match( '/^[A-Za-z0-9_-]{43}$/', $request_code ) ) {
@@ -264,24 +360,7 @@ function lc_v2_verified_order_result( $record ): ?array {
 		|| ! hash_equals( $order->get_order_key(), (string) $record['order_key'] ) ) {
 		return null;
 	}
-	$result = array(
-		'verified'     => true,
-		'status'       => $order->is_paid() ? 'paid' : ( $order->has_status( array( 'pending', 'on-hold' ) ) ? 'pending' : 'failed' ),
-		'order_number' => (string) $order->get_order_number(),
-	);
-	if ( 'failed' === $result['status'] ) {
-		$result['retry_items']   = lc_v2_failed_retry_items( $order );
-		$retry_coupons = array_values(
-			array_filter(
-				array_map( 'sanitize_text_field', $order->get_coupon_codes() ),
-				static function ( string $code ): bool {
-					return 1 === preg_match( '/^[A-Za-z0-9._-]{1,64}$/', $code );
-				}
-			)
-		);
-		$result['retry_coupons'] = count( $retry_coupons ) <= 12 ? $retry_coupons : array();
-	}
-	return $result;
+	return lc_v2_order_result( $order );
 }
 
 /** Capture a failed Standard Card return before PayPal destroys its session data. */
@@ -509,6 +588,47 @@ add_action(
 					set_transient( $redeemed_key, $result, 5 * MINUTE_IN_SECONDS );
 					delete_transient( $key );
 					return rest_ensure_response( $result );
+				},
+			)
+		);
+		register_rest_route(
+			'lock-city/v1',
+			'/checkout-reconcile',
+			array(
+				'methods'             => WP_REST_Server::CREATABLE,
+				'permission_callback' => static function ( WP_REST_Request $request ) {
+					$secret = lc_v2_bridge_secret();
+					$header = $request->get_header( 'authorization' );
+					$token  = 0 === stripos( $header, 'Bearer ' ) ? substr( $header, 7 ) : '';
+					return strlen( $secret ) >= 32 && hash_equals( $secret, $token )
+						? true
+						: new WP_Error( 'lock_city_unauthorized', 'Unauthorized.', array( 'status' => 401 ) );
+				},
+				'callback'            => static function ( WP_REST_Request $request ) {
+					$attempt = sanitize_text_field( (string) $request->get_param( 'attempt_token' ) );
+					if ( 1 !== preg_match( '/^[A-Za-z0-9_-]{43}$/', $attempt ) ) {
+						return new WP_Error( 'lock_city_invalid_attempt', 'Invalid result.', array( 'status' => 400 ) );
+					}
+					$orders = wc_get_orders(
+						array(
+							'limit'      => 2,
+							'return'     => 'objects',
+							'meta_query' => array( // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query
+								array(
+									'key'     => '_lock_city_checkout_attempt_hash',
+									'value'   => hash( 'sha256', $attempt ),
+									'compare' => '=',
+								),
+							),
+						)
+					);
+					if ( 1 !== count( $orders ) || ! $orders[0] instanceof WC_Order ) {
+						return new WP_Error( 'lock_city_attempt_not_found', 'Result unavailable.', array( 'status' => 409 ) );
+					}
+					$result = lc_v2_order_result( $orders[0] );
+					return null === $result
+						? new WP_Error( 'lock_city_attempt_mismatch', 'Result mismatch.', array( 'status' => 409 ) )
+						: rest_ensure_response( $result );
 				},
 			)
 		);

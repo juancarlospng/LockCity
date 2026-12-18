@@ -26,7 +26,7 @@ export default async function OrderConfirmationPage() {
       {paid ? <OrderConfirmationCartSync /> : null}
       <p className="text-[10px] uppercase tracking-[0.3em] text-steel">Order status</p>
       <h1 className="mt-4 max-w-5xl font-display text-5xl uppercase leading-[0.9] text-bone sm:text-7xl lg:text-8xl">
-        {paid ? "Order confirmed" : pending ? "Payment processing" : failed ? "Payment declined" : "Verification required"}
+        {paid ? "Order confirmed" : pending ? "Payment processing" : failed ? "Payment declined" : "Confirming your order"}
       </h1>
       <div className="mt-10 max-w-2xl border border-graphite bg-onyx p-6 sm:p-8">
         {paid ? (
@@ -57,12 +57,12 @@ export default async function OrderConfirmationPage() {
           </>
         ) : (
           <p data-testid="unverified-order-status" className="text-sm leading-7 text-bone">
-            We could not confirm an order from this page. Return to checkout to review your bag.
+            Your payment return is still being confirmed. Do not submit payment again. Check the status in a moment.
           </p>
         )}
-        {!failed ? <Link href={paid ? "/shop" : "/checkout"}
+        {!failed ? <Link href={paid ? "/shop" : "/order-confirmation"}
           className="mt-8 inline-block border border-bone px-6 py-3 text-[10px] uppercase tracking-[0.24em] text-bone transition-colors hover:bg-bone hover:text-bg">
-          {paid ? "Continue shopping" : "Return to checkout"}
+          {paid ? "Continue shopping" : "Check status"}
         </Link> : null}
       </div>
     </div>

@@ -107,6 +107,7 @@ export interface PayPalCheckoutPayload extends CheckoutCustomerPayload {
   expected_total: string;
   extensions?: {
     "lock-city-preorder"?: Attribution;
+    "lock-city-return"?: { attempt_token: string };
     ppcp_recaptcha?: RecaptchaProof;
   };
 }

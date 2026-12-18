@@ -1,6 +1,8 @@
 import { cookies } from "next/headers";
+import { NextResponse } from "next/server";
 import { buildPayPalCheckoutPayload, extractPayPalRedirect, parsePayPalPaymentMethod, sanitizeRecaptchaProof } from "@/lib/checkout-core";
 import { sanitizePreorderAttribution } from "@/lib/preorder";
+import { CHECKOUT_ATTEMPT_COOKIE, newCheckoutAttemptToken } from "@/lib/return-bridge-core";
 import { cartTokenForRequest, isPayPalExecutionEnabled, preorderTestConfiguration, sanitizedWooResponse, wooStoreRequest } from "@/lib/woocommerce-server";
 
 export const runtime = "nodejs";
@@ -26,14 +28,29 @@ export async function POST(request: Request) {
     const token = cartTokenForRequest(await cookies());
     const cart = await wooStoreRequest("cart", token, { method: "GET" });
     const payload = buildPayPalCheckoutPayload(cart, paymentMethod, attribution, preorderTestConfiguration(), recaptcha);
+    const attemptToken = newCheckoutAttemptToken();
+    payload.extensions = {
+      ...payload.extensions,
+      "lock-city-return": { attempt_token: attemptToken },
+    };
     const requestId = crypto.randomUUID();
     const result = await wooStoreRequest("checkout", token, {
       method: "POST",
       body: JSON.stringify(payload),
     }, { requestId });
-    return Response.json({ redirect_url: extractPayPalRedirect(result) }, {
+    const response = NextResponse.json({ redirect_url: extractPayPalRedirect(result) }, {
       headers: { "Cache-Control": "no-store" },
     });
+    response.cookies.set({
+      name: CHECKOUT_ATTEMPT_COOKIE,
+      value: attemptToken,
+      httpOnly: true,
+      secure: process.env.NODE_ENV === "production",
+      sameSite: "lax",
+      path: "/",
+      maxAge: 30 * 60,
+    });
+    return response;
   } catch (error) {
     return sanitizedWooResponse(error);
   }

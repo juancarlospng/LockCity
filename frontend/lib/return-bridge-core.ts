@@ -1,8 +1,14 @@
 export const CHECKOUT_RESULT_COOKIE = "lc_checkout_result";
+export const CHECKOUT_ATTEMPT_COOKIE = "lc_checkout_attempt";
 
 export type CheckoutResultStatus = "paid" | "pending" | "failed";
 
 export interface RetryCartItem {
+  id: number;
+  quantity: number;
+}
+
+export interface PurchasedCartItem {
   id: number;
   quantity: number;
 }
@@ -12,6 +18,7 @@ export interface VerifiedCheckoutResult {
   status: CheckoutResultStatus;
   orderNumber: string;
   issuedAt: number;
+  purchasedItems?: PurchasedCartItem[];
   retryItems?: RetryCartItem[];
   retryCoupons?: string[];
 }
@@ -20,6 +27,16 @@ function base64UrlEncode(bytes: Uint8Array): string {
   let binary = "";
   for (const byte of bytes) binary += String.fromCharCode(byte);
   return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+
+export function newCheckoutAttemptToken(): string {
+  const bytes = new Uint8Array(32);
+  crypto.getRandomValues(bytes);
+  return base64UrlEncode(bytes);
+}
+
+export function validCheckoutAttemptToken(value: string): boolean {
+  return /^[A-Za-z0-9_-]{43}$/.test(value);
 }
 
 function base64UrlDecode(value: string): ArrayBuffer {
@@ -42,17 +59,26 @@ export function parseBridgeVerification(value: unknown, issuedAt = Date.now()): 
   }
   const retryItemsSource = source.retry_items;
   const retryCouponsSource = source.retry_coupons;
-  const retryItems = Array.isArray(retryItemsSource) ? retryItemsSource.map((entry) => {
-    if (!entry || typeof entry !== "object") throw new Error("Invalid checkout verification response.");
-    const item = entry as Record<string, unknown>;
-    const id = Number(item.id);
-    const quantity = Number(item.quantity);
-    if (!Number.isInteger(id) || id <= 0 || !Number.isInteger(quantity) || quantity <= 0 || quantity > 99) {
-      throw new Error("Invalid checkout verification response.");
-    }
-    return { id, quantity };
-  }) : [];
+  const purchasedItemsSource = source.purchased_items;
+  const parseItems = (itemsSource: unknown): PurchasedCartItem[] => Array.isArray(itemsSource)
+    ? itemsSource.map((entry) => {
+      if (!entry || typeof entry !== "object") throw new Error("Invalid checkout verification response.");
+      const item = entry as Record<string, unknown>;
+      const id = Number(item.id);
+      const quantity = Number(item.quantity);
+      if (!Number.isInteger(id) || id <= 0 || !Number.isInteger(quantity) || quantity <= 0 || quantity > 99) {
+        throw new Error("Invalid checkout verification response.");
+      }
+      return { id, quantity };
+    })
+    : [];
+  const retryItems = parseItems(retryItemsSource);
+  const purchasedItems = parseItems(purchasedItemsSource);
   if (retryItems.length > 12 || (retryItems.length > 0 && source.status !== "failed")) {
+    throw new Error("Invalid checkout verification response.");
+  }
+  if (purchasedItems.length > 24 || (purchasedItems.length > 0 && source.status !== "paid")
+      || (source.status === "paid" && purchasedItems.length === 0)) {
     throw new Error("Invalid checkout verification response.");
   }
   const retryCoupons = Array.isArray(retryCouponsSource) ? retryCouponsSource.map((entry) => {
@@ -69,6 +95,7 @@ export function parseBridgeVerification(value: unknown, issuedAt = Date.now()): 
     status: source.status,
     orderNumber,
     issuedAt,
+    ...(purchasedItems.length ? { purchasedItems } : {}),
     ...(retryItems.length ? { retryItems } : {}),
     ...(retryCoupons.length ? { retryCoupons } : {}),
   };
@@ -114,12 +141,41 @@ export async function verifyCheckoutResult(
       verified: source.verified,
       status: source.status,
       order_number: source.orderNumber,
+      purchased_items: source.purchasedItems,
       retry_items: source.retryItems,
       retry_coupons: source.retryCoupons,
     }, Number(source.issuedAt));
     if (!Number.isFinite(result.issuedAt) || result.issuedAt > now + 30_000 || now - result.issuedAt > 10 * 60_000) return null;
     return result;
   } catch { return null; }
+}
+
+/**
+ * Subtract only the quantities included in the paid order. Units added after
+ * checkout began remain in the rebuilt browser cart session.
+ */
+export function cartItemsAfterPurchase(value: unknown, purchased: PurchasedCartItem[]): RetryCartItem[] {
+  if (!value || typeof value !== "object" || purchased.length === 0) return [];
+  const items = (value as Record<string, unknown>).items;
+  if (!Array.isArray(items)) throw new Error("Invalid WooCommerce cart.");
+  const remainingToRemove = new Map<number, number>();
+  for (const item of purchased) {
+    remainingToRemove.set(item.id, (remainingToRemove.get(item.id) ?? 0) + item.quantity);
+  }
+  const remaining: RetryCartItem[] = [];
+  for (const entry of items) {
+    if (!entry || typeof entry !== "object") throw new Error("Invalid WooCommerce cart.");
+    const source = entry as Record<string, unknown>;
+    const id = Number(source.id);
+    const quantity = Number(source.quantity);
+    if (!Number.isInteger(id) || id <= 0 || !Number.isInteger(quantity) || quantity <= 0 || quantity > 99) {
+      throw new Error("Invalid WooCommerce cart.");
+    }
+    const remove = Math.min(quantity, remainingToRemove.get(id) ?? 0);
+    remainingToRemove.set(id, Math.max(0, (remainingToRemove.get(id) ?? 0) - remove));
+    if (quantity > remove) remaining.push({ id, quantity: quantity - remove });
+  }
+  return remaining;
 }
 
 export function cancelCheckoutUrl(origin: string): string {

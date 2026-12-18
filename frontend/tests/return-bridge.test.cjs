@@ -20,7 +20,10 @@ test('server verification is signed, time-limited and rejects tampering', async 
   const { parseBridgeVerification, signCheckoutResult, verifyCheckoutResult } = bridgeModule();
   const now = Date.now();
   const secret = 'test-only-secret-with-at-least-32-characters';
-  const result = parseBridgeVerification({ verified: true, status: 'paid', order_number: 'LC-123' }, now);
+  const result = parseBridgeVerification({
+    verified: true, status: 'paid', order_number: 'LC-123',
+    purchased_items: [{ id: 3745, quantity: 1 }],
+  }, now);
   const signed = await signCheckoutResult(result, secret);
   assert.deepEqual(await verifyCheckoutResult(signed, secret, now + 1000), result);
   assert.equal(await verifyCheckoutResult(`${signed}x`, secret, now + 1000), null);
@@ -31,6 +34,19 @@ test('a browser value cannot declare payment success without verified server dat
   const { parseBridgeVerification } = bridgeModule();
   assert.throws(() => parseBridgeVerification({ verified: false, status: 'paid', order_number: '1' }), /Invalid/);
   assert.throws(() => parseBridgeVerification({ verified: true, status: 'paid', order_number: '../secret' }), /Invalid/);
+});
+
+test('checkout attempts are opaque and paid lines preserve later cart additions', () => {
+  const { newCheckoutAttemptToken, validCheckoutAttemptToken, cartItemsAfterPurchase } = bridgeModule();
+  const token = newCheckoutAttemptToken();
+  assert.equal(token.length, 43);
+  assert.equal(validCheckoutAttemptToken(token), true);
+  assert.equal(validCheckoutAttemptToken(`${token}x`), false);
+  assert.deepEqual(cartItemsAfterPurchase({
+    items: [{ id: 3745, quantity: 3 }, { id: 3699, quantity: 1 }],
+  }, [{ id: 3745, quantity: 1 }]), [
+    { id: 3745, quantity: 2 }, { id: 3699, quantity: 1 },
+  ]);
 });
 
 test('a verified failed result carries only bounded retry cart data', async () => {
@@ -51,7 +67,7 @@ test('a verified failed result carries only bounded retry cart data', async () =
   }), /Invalid/);
 });
 
-test('paid cart finalization is repeatable and accepts only an empty WooCommerce cart', async () => {
+test('paid cart finalization receipt is repeatable', async () => {
   const { checkoutFinalizationReceipt, wooCartIsEmpty, wooCartMatchesRetry } = bridgeModule();
   const signed = 'opaque.signed-result';
   const first = await checkoutFinalizationReceipt(signed);
@@ -100,13 +116,15 @@ test('checkout result redemption retries only transient transport or server fail
   const middleware = readFileSync(join(__dirname, '../middleware.ts'), 'utf8');
   assert.match(middleware, /for \(let attempt = 0; attempt < 2; attempt \+= 1\)/);
   assert.match(middleware, /response\.ok \|\| response\.status < 500/);
-  assert.match(middleware, /redeemBridgeResult\(endpoint, code, bridgeSecret\)/);
+  assert.match(middleware, /bridgeRequest\(endpoint, \{ code: bridgeCode \}, bridgeSecret\)/);
+  assert.match(middleware, /checkout-reconcile/);
+  assert.match(middleware, /upstream_status: response\.status/);
   assert.doesNotMatch(middleware, /attempt < 3/);
 });
 
 test('WordPress bridge restores the enabled Standard Card gateway only during the PayPal return', () => {
   const source = readFileSync(join(__dirname, '../../wordpress/lock-city-v2-return-bridge/lock-city-v2-return-bridge.php'), 'utf8');
-  assert.match(source, /Version: 0\.3\.4/);
+  assert.match(source, /Version: 0\.3\.5/);
   assert.match(source, /function lc_v2_is_allowed_paypal_gateway/);
   assert.match(source, /array\( 'ppcp-gateway', 'ppcp-card-button-gateway' \)/);
   assert.match(source, /function lc_v2_is_paypal_return_workaround_request\(\): bool/);
@@ -168,17 +186,37 @@ test('declined Standard Card returns through a verified bridge and restores only
   assert.match(wooServer, /store\.origin === "https:\/\/pruebasv2\.lockcityclothes\.com"/);
 });
 
-test('paid cart cleanup requires the signed server result and is idempotent', () => {
+test('paid cart cleanup requires the signed result, rotates sessions and is idempotent', () => {
   const route = readFileSync(join(__dirname, '../app/order-confirmation/finalize/route.ts'), 'utf8');
   const page = readFileSync(join(__dirname, '../app/order-confirmation/page.tsx'), 'utf8');
   const sync = readFileSync(join(__dirname, '../app/order-confirmation/OrderConfirmationCartSync.tsx'), 'utf8');
   assert.match(route, /verifyCheckoutResult\(signed, secret\)/);
   assert.match(route, /result\.status !== "paid"/);
-  assert.match(route, /wooStoreRequest\("cart\/items", token, \{ method: "DELETE" \}\)/);
-  assert.match(route, /wooCartIsEmpty\(cart\)/);
+  assert.match(route, /cartItemsAfterPurchase\(cart, result\.purchasedItems\)/);
+  assert.match(route, /createPostCheckoutSession\(remainingItems\)/);
+  assert.match(route, /name: WC_CART_COOKIE/);
+  assert.doesNotMatch(route, /wooStoreRequest\("cart\/items", token, \{ method: "DELETE" \}\)/);
   assert.match(route, /repeated: true/);
   assert.match(page, /paid \? <OrderConfirmationCartSync \/> : null/);
   assert.match(sync, /return refreshCart\(\)/);
+});
+
+test('paid reconciliation binds an HttpOnly browser capability to Woo', () => {
+  const execute = readFileSync(join(__dirname, '../app/checkout/execute/route.ts'), 'utf8');
+  const middleware = readFileSync(join(__dirname, '../middleware.ts'), 'utf8');
+  const plugin = readFileSync(join(__dirname, '../../wordpress/lock-city-v2-return-bridge/lock-city-v2-return-bridge.php'), 'utf8');
+  assert.match(execute, /newCheckoutAttemptToken\(\)/);
+  assert.match(execute, /"lock-city-return": \{ attempt_token: attemptToken \}/);
+  assert.match(execute, /name: CHECKOUT_ATTEMPT_COOKIE/);
+  assert.match(middleware, /request\.cookies\.get\(CHECKOUT_ATTEMPT_COOKIE\)/);
+  assert.match(middleware, /checkout-reconcile/);
+  assert.match(plugin, /woocommerce_store_api_register_endpoint_data/);
+  assert.match(plugin, /'_lock_city_checkout_attempt_hash'/);
+  assert.match(plugin, /hash\( 'sha256', \$token \)/);
+  assert.match(plugin, /'\/checkout-reconcile'/);
+  assert.match(plugin, /lc_v2_order_result\( \$orders\[0\] \)/);
+  assert.match(plugin, /'purchased_items'/);
+  assert.doesNotMatch(plugin, /update_meta_data\([^\n]*attempt_token/);
 });
 
 test('checkout protects the PayPal handoff from a double click', () => {

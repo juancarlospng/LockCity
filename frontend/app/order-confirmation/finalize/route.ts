@@ -2,13 +2,13 @@ import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 import {
   CHECKOUT_RESULT_COOKIE,
+  cartItemsAfterPurchase,
   checkoutFinalizationReceipt,
   verifyCheckoutResult,
-  wooCartIsEmpty,
 } from "@/lib/return-bridge-core";
 import {
   WC_CART_COOKIE,
-  WooServerError,
+  createPostCheckoutSession,
   sanitizedWooResponse,
   wooStoreRequest,
 } from "@/lib/woocommerce-server";
@@ -24,7 +24,7 @@ export async function POST() {
     const signed = jar.get(CHECKOUT_RESULT_COOKIE)?.value ?? "";
     const secret = process.env.CHECKOUT_RETURN_SECRET ?? "";
     const result = signed && secret ? await verifyCheckoutResult(signed, secret) : null;
-    if (!result || result.status !== "paid") {
+    if (!result || result.status !== "paid" || !result.purchasedItems?.length) {
       return Response.json({ error: "verified_paid_order_required" }, {
         status: 403,
         headers: { "Cache-Control": "no-store" },
@@ -39,14 +39,21 @@ export async function POST() {
     }
 
     const token = jar.get(WC_CART_COOKIE)?.value ?? "";
-    if (token) {
-      await wooStoreRequest("cart/items", token, { method: "DELETE" });
-      const cart = await wooStoreRequest("cart", token, { method: "GET" });
-      if (!wooCartIsEmpty(cart)) throw new WooServerError("WooCommerce did not confirm an empty cart.");
-    }
+    const cart = token ? await wooStoreRequest("cart", token, { method: "GET" }) : { items: [] };
+    const remainingItems = cartItemsAfterPurchase(cart, result.purchasedItems);
+    const freshToken = await createPostCheckoutSession(remainingItems);
 
-    const response = NextResponse.json({ finalized: true }, {
+    const response = NextResponse.json({ finalized: true, remaining_items: remainingItems.length }, {
       headers: { "Cache-Control": "no-store" },
+    });
+    response.cookies.set({
+      name: WC_CART_COOKIE,
+      value: freshToken,
+      httpOnly: true,
+      secure: process.env.NODE_ENV === "production",
+      sameSite: "lax",
+      path: "/",
+      maxAge: 60 * 60 * 24 * 30,
     });
     response.cookies.set({
       name: FINALIZED_COOKIE,

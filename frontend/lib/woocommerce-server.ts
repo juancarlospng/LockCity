@@ -128,14 +128,10 @@ export async function renewStagingCheckoutSession(oldToken: string): Promise<str
   return freshToken;
 }
 
-/** Start a new Woo session after a signed failed payment without reusing its order state. */
-export async function createCheckoutRetrySession(
+async function createCartSession(
   items: RetryCartItem[],
   coupons: string[] = [],
 ): Promise<string> {
-  if (items.length === 0 || items.length > 12 || coupons.length > 12) {
-    throw new WooServerError("The failed checkout cannot be restored.", 400, "retry_cart_invalid");
-  }
   const freshResponse = await storeCartRequest("cart");
   const freshCart: unknown = await freshResponse.json().catch(() => null);
   if (!freshResponse.ok) throw sanitizeWooError(freshCart, freshResponse.status);
@@ -155,6 +151,28 @@ export async function createCheckoutRetrySession(
     freshToken = response.headers.get("cart-token") ?? freshToken;
   }
   return freshToken;
+}
+
+/** Start a new Woo session after a signed failed payment without reusing its order state. */
+export async function createCheckoutRetrySession(
+  items: RetryCartItem[],
+  coupons: string[] = [],
+): Promise<string> {
+  if (items.length === 0 || items.length > 12 || coupons.length > 12) {
+    throw new WooServerError("The failed checkout cannot be restored.", 400, "retry_cart_invalid");
+  }
+  return createCartSession(items, coupons);
+}
+
+/**
+ * Atomically switch the browser to a fresh session containing only items that
+ * were not consumed by the verified paid order. No checkout is executed.
+ */
+export async function createPostCheckoutSession(items: RetryCartItem[]): Promise<string> {
+  if (items.length > 24) {
+    throw new WooServerError("The post-checkout cart is invalid.", 400, "post_checkout_cart_invalid");
+  }
+  return createCartSession(items);
 }
 
 export function isPayPalExecutionEnabled(paymentMethod: PayPalPaymentMethod): boolean {

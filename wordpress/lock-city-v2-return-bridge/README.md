@@ -1,6 +1,6 @@
 # Lock City V2 return bridge
 
-Version 0.3.4 is the consolidated source of truth for the Lock City PayPal
+Version 0.3.5 is the consolidated source of truth for the Lock City PayPal
 return flow. It combines the host, URL and secret hardening recovered from the
 Production 0.3.3 plugin with the verified Standard Card failure recovery and
 idempotent result transport validated in staging. Committing this source does
@@ -21,6 +21,15 @@ code server-to-server and signs a short-lived HttpOnly result cookie. A verified
 non-sensitive redemption remains idempotent for those five minutes so a lost
 network response can be retried without replaying checkout. Order IDs, keys,
 customer data, and credentials are not put in a return URL.
+
+Before Woo creates an order, V2 adds a random HttpOnly checkout-attempt
+capability and WordPress stores only its SHA-256 hash on the order. If the
+five-minute handoff cannot be redeemed, V2 can reconcile that same browser to
+exactly one Woo order through the authenticated bridge. Woo remains the payment
+authority, execution flags are not consulted during status reconciliation, and
+the capability never exposes an order ID or key. Paid results include only the
+bounded product/variation IDs and quantities needed to rebuild a fresh cart
+session while preserving units added after checkout began.
 
 The frontend handoff is restricted to HTTPS Lock City hosts. The PayPal
 Payments 4.1.x Standard Card gateway workaround runs only on the exact staging
