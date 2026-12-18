@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Lock City V2 Return Bridge
  * Description: Validates WooCommerce PayPal returns before handing a one-time result to Lock City V2.
- * Version: 0.3.5
+ * Version: 0.3.6
  * Requires PHP: 7.4
  * Requires Plugins: woocommerce, woocommerce-paypal-payments
  */
@@ -33,10 +33,16 @@ function lc_v2_is_allowed_paypal_gateway( string $gateway ): bool {
 }
 
 function lc_v2_bridge_secret(): string {
-	if ( defined( 'LOCK_CITY_V2_BRIDGE_SECRET' ) ) {
-		return (string) LOCK_CITY_V2_BRIDGE_SECRET;
+	$constant = defined( 'LOCK_CITY_V2_BRIDGE_SECRET' ) ? (string) LOCK_CITY_V2_BRIDGE_SECRET : '';
+	$option   = (string) get_option( 'lc_v2_bridge_secret', '' );
+	$wp_host  = strtolower( (string) wp_parse_url( home_url(), PHP_URL_HOST ) );
+	// Staging administrators must be able to rotate the isolated bridge after
+	// plugin replacement without editing wp-config. Production keeps its
+	// deployment-managed constant authoritative.
+	if ( 'pruebasv2.lockcityclothes.com' === $wp_host && strlen( $option ) >= 32 ) {
+		return $option;
 	}
-	return (string) get_option( 'lc_v2_bridge_secret', '' );
+	return '' !== $constant ? $constant : $option;
 }
 
 function lc_v2_store_bridge_secret( string $secret ): bool {

@@ -124,7 +124,7 @@ test('checkout result redemption retries only transient transport or server fail
 
 test('WordPress bridge restores the enabled Standard Card gateway only during the PayPal return', () => {
   const source = readFileSync(join(__dirname, '../../wordpress/lock-city-v2-return-bridge/lock-city-v2-return-bridge.php'), 'utf8');
-  assert.match(source, /Version: 0\.3\.5/);
+  assert.match(source, /Version: 0\.3\.6/);
   assert.match(source, /function lc_v2_is_allowed_paypal_gateway/);
   assert.match(source, /array\( 'ppcp-gateway', 'ppcp-card-button-gateway' \)/);
   assert.match(source, /function lc_v2_is_paypal_return_workaround_request\(\): bool/);
@@ -243,6 +243,8 @@ test('WordPress bridge keeps Production constant precedence and allowlists front
   const constantCheck = source.indexOf("defined( 'LOCK_CITY_V2_BRIDGE_SECRET' )");
   const optionRead = source.indexOf("get_option( 'lc_v2_bridge_secret'", constantCheck);
   assert.ok(constantCheck >= 0 && optionRead > constantCheck);
+  assert.match(source, /'pruebasv2\.lockcityclothes\.com' === \$wp_host && strlen\( \$option \) >= 32/);
+  assert.match(source, /return '' !== \$constant \? \$constant : \$option/);
   assert.match(source, /pruebasv2\.lockcityclothes\.com/);
   assert.match(source, /'https' === strtolower\( \(string\) \$parts\['scheme'\] \)/);
   assert.match(source, /lock-city-staging\.vercel\.app/);
