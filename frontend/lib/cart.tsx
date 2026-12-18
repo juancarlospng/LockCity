@@ -60,7 +60,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
     return () => window.removeEventListener("lock-city-cart-changed", refreshAfterExternalMutation);
   }, [refreshCart]);
 
-  const mutate = useCallback(async (operation: () => Promise<CartSnapshot>) => {
+  const mutate = useCallback(async (operation: () => Promise<CartSnapshot>, exposeError = true) => {
     if (mutationActive.current) throw new Error("A cart update is already in progress.");
     mutationActive.current = true;
     setIsMutating(true);
@@ -72,7 +72,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
       window.dispatchEvent(new CustomEvent("lock-city-cart-changed"));
       return next;
     } catch (cause) {
-      setError(cartErrorMessage(cause));
+      if (exposeError) setError(cartErrorMessage(cause));
       throw cause;
     } finally {
       mutationActive.current = false;
@@ -116,11 +116,11 @@ export function CartProvider({ children }: { children: ReactNode }) {
   }, [client, mutate, removeItem]);
 
   const applyCoupon = useCallback(async (code: string) => {
-    await mutate(() => client.applyCoupon(code));
+    await mutate(() => client.applyCoupon(code), false);
   }, [client, mutate]);
 
   const removeCoupon = useCallback(async (code: string) => {
-    await mutate(() => client.removeCoupon(code));
+    await mutate(() => client.removeCoupon(code), false);
   }, [client, mutate]);
 
   const clearCart = useCallback(async () => { await mutate(() => client.clearCart()); }, [client, mutate]);

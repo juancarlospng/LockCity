@@ -94,3 +94,16 @@ test('cart provider and checkout share one browser mutation queue', () => {
   assert.match(cart, /removeEventListener\("lock-city-cart-changed", refreshAfterExternalMutation\)/);
   assert.match(checkoutForm, /lock-city-cart-changed/);
 });
+
+test('coupon errors stay local while unrelated cart failures remain global', () => {
+  const cart = readFileSync(join(__dirname, '../lib/cart.tsx'), 'utf8');
+  const promo = readFileSync(join(__dirname, '../components/PromoCodeForm.tsx'), 'utf8');
+  assert.match(cart, /operation: \(\) => Promise<CartSnapshot>, exposeError = true/);
+  assert.match(cart, /if \(exposeError\) setError\(cartErrorMessage\(cause\)\)/);
+  assert.match(cart, /client\.applyCoupon\(code\), false/);
+  assert.match(cart, /client\.removeCoupon\(code\), false/);
+  assert.match(cart, /mutate\(\(\) => client\.updateItem\(key, qty\)\)/);
+  assert.match(cart, /mutate\(\(\) => client\.removeItem\(key\)\)/);
+  assert.match(promo, /setFailure\(cartErrorMessage\(cause\)\)/);
+  assert.match(promo, /role="alert"/);
+});
